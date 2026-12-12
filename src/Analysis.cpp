@@ -891,6 +891,13 @@ namespace IFol::Analysis
         {
             std::unordered_map<std::uint64_t, std::uint8_t>                     edges;
             std::vector<std::pair<std::array<std::uint32_t, 3>, std::uint32_t>> seen;
+            struct Trunk
+            {
+                Comp* comp;
+                float byArea, byVolume;
+            };
+            std::vector<Trunk> trunks;
+            std::size_t        trunkTris = 0, closedTris = 0;
             for (auto& c : comps) {
                 if (!a_params.solidTubes || res.hanging || !c.card || c.fixed || c.tris.size() < 12) {
                     continue;
@@ -928,10 +935,34 @@ namespace IFol::Analysis
                 const float byArea = static_cast<float>(area) / (6.2831853f * std::max(c.length, 1.0f));
                 // long like a branch, or plainly thick: a small closed lump is a flower head or a clump of snow
                 const bool woodShape = byVolume >= 6.0f || (byVolume >= 2.5f && c.length >= 6.0f * byVolume);
-                if (open * 4 <= edges.size() && woodShape && byVolume >= 0.3f * byArea) {
-                    c.card = false;
-                    c.radius = byArea;
-                    c.thickness = byVolume;
+                // The trunk of a small tree is thinner than that, but it is what the tree stands on: a closed tube
+                // that starts at the ground, stands upright and spans the model. Without it the whole tree would be
+                // one piece. Decided below, once every island has been looked at.
+                const float tall = c.hi.z - c.lo.z;
+                const bool  trunkShape = byVolume >= 1.5f && c.length >= 150.0f && c.length >= a_params.rigidShare * diag &&
+                                         c.lo.z <= mlo.z + std::clamp(0.15f * height, 10.0f, 40.0f) && tall >= 0.6f * height &&
+                                         std::max(c.hi.x - c.lo.x, c.hi.y - c.lo.y) <= 0.35f * tall;
+                closedTris += open * 4 <= edges.size() ? c.tris.size() : 0;
+                if (open * 4 <= edges.size() && byVolume >= 0.3f * byArea) {
+                    if (woodShape) {
+                        c.card = false;
+                        c.radius = byArea;
+                        c.thickness = byVolume;
+                        ++res.solidCards;
+                    } else if (trunkShape) {
+                        trunks.push_back({ &c, byArea, byVolume });
+                        trunkTris += c.tris.size();
+                    }
+                }
+            }
+            // A trunk carries a crown: it is a small part of its tree, and most of the tree is open cards. Where the
+            // model is closed tubes all over (the vines of a vine wall, a bundle of reeds), they are the plant itself
+            // and stay soft.
+            if (trunkTris * 5 <= tris.size() && closedTris * 2 <= tris.size()) {
+                for (const auto& t : trunks) {
+                    t.comp->card = false;
+                    t.comp->radius = t.byArea;
+                    t.comp->thickness = t.byVolume;
                     ++res.solidCards;
                 }
             }

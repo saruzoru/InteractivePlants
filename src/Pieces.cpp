@@ -400,13 +400,16 @@ namespace IFol::Pieces
             a_model.boundCenter = centre;
             a_model.boundRadius = radius;
             // A flower is a handful of short stalks: a body covers all of it, so every stalk is pushed as far as it
-            // may go. Ferns and shrubs (pieces of 65 and longer on average) are not counted as small.
+            // may go. Plants with long pieces (65 and longer on average) are not counted as small, and neither is
+            // anything taller than a low shrub: a young tree or a thicket is made of short pieces too, but a body
+            // touches only a few of them.
             if (count > 0.0f) {
                 float sum = 0.0f;
                 for (const auto& p : res.pieces) {
                     sum += p.parent < 0 ? p.length : 0.0f;
                 }
-                a_model.smallPlant = std::clamp((65.0f - sum / count) / 8.0f, 0.0f, 1.0f);  // flower 38, clover 55, fern 66+
+                const float low = std::clamp((130.0f - (res.zmax - res.zmin)) / 30.0f, 0.0f, 1.0f);  // flower 60-100, sapling 120+
+                a_model.smallPlant = std::clamp((65.0f - sum / count) / 8.0f, 0.0f, 1.0f) * low;  // flower 38, clover 55, fern 66+
             }
 
             const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();

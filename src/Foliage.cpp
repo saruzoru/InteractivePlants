@@ -42,6 +42,7 @@ namespace IFol::Foliage
         constexpr float kWoodRadius = 2.5f;       // a limb this thick (radius, about 3.5 cm) bends the full wood angle
         constexpr float kLimbReach = 9.0f;        // a thin limb gives way this much sooner: its own collision stops the body at its bark
         constexpr float kRestSeconds = 0.75f;     // a piece is handed back to the plant after resting this long
+        constexpr float kWakeMargin = 16.0f;      // a piece wakes when a body is this close to touching it (a sprinter moves 8 to 10 a frame)
         constexpr float kDebugRange = 700.0f;
 
         float Dot(const Vec& a, const Vec& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -659,18 +660,60 @@ namespace IFol::Foliage
             }
             a_plant.logCooldown = std::max(0.0f, a_plant.logCooldown - a_dt);
 
-            // wake the pieces an actor has reached
+            // Wake the pieces an actor has reached: those whose bounds a body is in, and of these the ones with a
+            // contact point a body is about to touch. Bounds alone woke every bough and frond near a body, touched or
+            // not, and kept them awake (a resting piece woke again the next frame): inside a dense plant that filled
+            // iMaxMovingPieces, and what the body touched next stayed still.
+            static thread_local std::vector<std::uint8_t> reached;  // per first-level piece: 1 bounds reached, 2 about to be touched
+            reached.assign(defs.size(), 0);
+            bool anyReached = false;
             for (std::uint32_t i = 0; i < defs.size(); ++i) {
                 if (defs[i].parent >= 0 || a_plant.pieces[i].active || a_plant.pieces[i].blocked) {
                     continue;
                 }
-                bool want = forced;
-                for (std::uint32_t c = 0; c < capCount && !want; ++c) {
-                    const Vec centre = V(defs[i].treeBoundCenter);
-                    want = Len(ClosestOnSegment(caps[c].a0, caps[c].a1, centre) - centre) <
-                           defs[i].treeBoundRadius + caps[c].radius + skin + (defs[i].thickness > 0.0f ? kLimbReach / scale : 0.0f);
+                if (forced) {
+                    reached[i] = 2;
+                    continue;
                 }
-                if (want && g_activePieces < maxPieces) {
+                const Vec centre = V(defs[i].treeBoundCenter);
+                for (std::uint32_t c = 0; c < capCount; ++c) {
+                    if (Len(ClosestOnSegment(caps[c].a0, caps[c].a1, centre) - centre) <
+                        defs[i].treeBoundRadius + caps[c].radius + skin + (defs[i].thickness > 0.0f ? kLimbReach / scale : 0.0f)) {
+                        reached[i] = 1;
+                        anyReached = true;
+                        break;
+                    }
+                }
+            }
+            if (anyReached) {
+                const float margin = kWakeMargin / scale;
+                for (std::uint32_t k = 0; k < defs.size(); ++k) {
+                    const auto top = model.topOf[k];
+                    if (reached[top] != 1) {
+                        continue;
+                    }
+                    const auto& def = defs[k];
+                    float       reach = std::min(def.sampleRadius, 14.0f) * 0.6f + skin + margin;  // as in the contact test below
+                    if (def.thickness > 0.0f) {
+                        const float slim = kWoodRadius / def.thickness;
+                        reach += kLimbReach * std::clamp(slim * slim, 0.15f, 1.0f) / scale;
+                    }
+                    for (const auto& sample : def.samples) {
+                        const Vec x = V(sample);  // a sleeping piece is where the model has it
+                        for (std::uint32_t c = 0; c < capCount; ++c) {
+                            if (Len(x - ClosestOnSegment(caps[c].a0, caps[c].a1, x)) < caps[c].radius + reach) {
+                                reached[top] = 2;
+                                break;
+                            }
+                        }
+                        if (reached[top] == 2) {
+                            break;
+                        }
+                    }
+                }
+            }
+            for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                if (reached[i] == 2 && g_activePieces < maxPieces) {
                     SetActive(a_plant, i, true);
                 }
             }
