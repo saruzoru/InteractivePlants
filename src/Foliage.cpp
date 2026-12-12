@@ -643,10 +643,11 @@ namespace IFol::Foliage
             // or comes out of rock (vines, roots, moss). On trees and bushes a drooping bough is a bough like the others.
             const float smallMul = 1.0f + (s.smallStrength.load(std::memory_order_relaxed) - 1.0f) * model.smallPlant;
             const float hangMul = s.hangStrength.load(std::memory_order_relaxed);
+            const float treeMul = a_plant.category == Category::kTree ? s.treeStrength.load(std::memory_order_relaxed) : 1.0f;
             auto        strengthOf = [&](const Analysis::Piece& a_def) {
                 const bool hangs = model.result.hanging ||
                                    (!model.grown && (a_def.hinged || a_def.chain || (a_def.kind != Analysis::Kind::kWood && a_def.axis.z < -0.7f)));
-                return strength * (hangs ? hangMul : smallMul);
+                return strength * (hangs ? hangMul : smallMul * treeMul);
             };
 
             Capsule       caps[16];
@@ -905,8 +906,10 @@ namespace IFol::Foliage
                                  std::clamp(std::sqrt(90.0f / std::max({ def.length, def.reach, 20.0f })), 0.5f, 1.6f);
                 const float mine = strengthOf(def);
                 const float maxAngle = std::min((def.chain ? std::min(kp.maxAngle, kChainAngle) : kp.maxAngle) * mine, 80.0f) * kDegToRad;
-                // the strand above it tilted: it falls back towards plumb
-                const Vec rest = def.chain && parentState ? parentState->tilt * -kPlumb : shaken[i];
+                // the strand above it tilted: it falls back towards plumb. A segment of a tree's bough does not: it
+                // keeps in line with the one before it.
+                const bool plumb = def.chain && parentState && (model.result.hanging || !model.grown || def.hinged || def.axis.z < -0.7f);
+                const Vec  rest = plumb ? parentState->tilt * -kPlumb : shaken[i];
 
                 Vec  target = st.theta;
                 bool contact = st.contact && st.pushWeight > 0.0f;

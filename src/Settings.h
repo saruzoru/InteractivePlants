@@ -14,13 +14,14 @@ namespace IFol
         std::atomic<bool>  statics{ true };   // dead and fallen trees, driftwood, vines placed as plain statics
         std::atomic<bool>  npcs{ true };      // NPCs and creatures push too, not only the player
         std::atomic<int>   maxNpcs{ 8 };      // only this many, the ones nearest the player
-        std::atomic<int>   maxPieces{ 160 };  // pieces that may be moving at one time
-        std::atomic<int>   segments{ 6 };     // a hanging strand bends in up to this many segments (read when a model is first seen)
+        std::atomic<int>   maxPieces{ 200 };  // pieces that may be moving at one time
+        std::atomic<int>   segments{ 12 };    // a hanging strand bends in up to this many segments (read when a model is first seen)
         std::atomic<int>   strands{ 4 };      // a root or vine card is parted into up to this many strands, 1 = never (same; needs cutCards)
         std::atomic<bool>  cutCards{ true };  // flat root, vine and moss cards are cut across so they bend in segments too (same)
         std::atomic<float> strength{ 0.5f };  // scales how far pieces may turn
         std::atomic<float> smallStrength{ 0.5f };  // ... times this for flowers and other small plants
         std::atomic<float> hangStrength{ 1.0f };   // ... times this for hanging vines, roots and moss
+        std::atomic<float> treeStrength{ 1.0f };   // ... times this for the branches of trees
         std::atomic<float> stiffness{ 1.0f }; // scales how fast pieces swing
         std::atomic<float> actorRadius{ 22.0f };     // body radius of a human-sized actor (scaled by actor scale)
         std::atomic<float> releaseDamping{ 0.22f };  // damping ratio while swinging back (lower = more wobble)

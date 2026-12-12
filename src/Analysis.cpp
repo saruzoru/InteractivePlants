@@ -2234,8 +2234,16 @@ namespace IFol::Analysis
             std::vector<float>         tlo, thi, ext;
             std::vector<std::int32_t>  segOf;
             std::vector<std::uint32_t> count;
+            std::vector<std::uint8_t>  wholeCard;                                      // per triangle of a bough: its island goes with one segment
+            std::unordered_map<std::uint32_t, std::pair<float, float>> span;      // per island of a bough: from where to where along it
             for (std::size_t i = 0; i < first && res.pieces.size() + a_params.segments < 4000; ++i) {
-                if (res.pieces[i].kind == Kind::kWood || res.pieces[i].axis.z > -0.7f || ptris[i].size() < 6) {
+                // A long bough of a tree bends along its length too. As one piece hinged at the trunk it turns only the
+                // few degrees that take it out of a body's way, which on a bough 400 long is hard to see. Its needle
+                // and leaf cards are islands of their own: each goes wholeCard with one segment, so none is drawn twice.
+                const bool bough = a_params.boughSegment > 0.0f && a_params.grown && !res.hanging && coreExists && res.pieces[i].parent < 0 &&
+                                   res.pieces[i].kind == Kind::kCard && !res.pieces[i].shear && !hingedPiece[i] &&
+                                   res.pieces[i].length >= 2.0f * a_params.boughSegment;
+                if (res.pieces[i].kind == Kind::kWood || (!bough && res.pieces[i].axis.z > -0.7f) || ptris[i].size() < 6) {
                     continue;
                 }
                 const V3   pivot = res.pieces[i].pivot;
@@ -2259,6 +2267,16 @@ namespace IFol::Analysis
                 const float big = *nth;
                 int         n = static_cast<int>(std::min(static_cast<float>(a_params.segments), hmax / std::max(a_params.segmentMin, 1.25f * big)));
                 float       segLen = 0.0f;
+                wholeCard.assign(list.size(), 0);
+                span.clear();
+                if (bough) {
+                    n = std::min(4, static_cast<int>(hmax / a_params.boughSegment));
+                    for (std::size_t k = 0; k < list.size(); ++k) {  // how far along the bough each island reaches
+                        auto& sp = span.try_emplace(triComp[list[k]], tlo[k], thi[k]).first->second;
+                        sp.first = std::min(sp.first, tlo[k]);
+                        sp.second = std::max(sp.second, thi[k]);
+                    }
+                }
                 for (; n >= 2; --n) {
                     segLen = hmax / static_cast<float>(n);
                     segOf.assign(list.size(), 0);
@@ -2266,6 +2284,14 @@ namespace IFol::Analysis
                     for (std::size_t k = 0; k < list.size(); ++k) {
                         // a triangle across a cut goes with the segment below the cut
                         segOf[k] = std::clamp(static_cast<std::int32_t>(std::floor(thi[k] / segLen - 1e-3f)), 0, n - 1);
+                        if (bough) {
+                            // ... but a card of a bough goes wholeCard with the segment its middle is in
+                            const auto& sp = span[triComp[list[k]]];
+                            wholeCard[k] = sp.second - sp.first <= 1.25f * segLen ? 1 : 0;
+                            if (wholeCard[k]) {
+                                segOf[k] = std::clamp(static_cast<std::int32_t>(std::floor(0.5f * (sp.first + sp.second) / segLen)), 0, n - 1);
+                            }
+                        }
                         ++count[segOf[k]];
                     }
                     if (std::ranges::all_of(count, [](std::uint32_t c) { return c >= 2; })) {
@@ -2277,7 +2303,7 @@ namespace IFol::Analysis
                 }
                 // Its triangles allow far fewer segments than its length and the setting ask for: where the card can
                 // be cut instead (step 8b, same conditions), that gives the segments asked for.
-                if (a_params.subdivide > 0 && !welded[i] && list.size() <= 2000 &&
+                if (!bough && a_params.subdivide > 0 && !welded[i] && list.size() <= 2000 &&
                     (hingedPiece[i] || a_params.subdivide >= 2 || !a_params.grown || res.hanging)) {
                     const int want = static_cast<int>(std::min(static_cast<float>(a_params.segments), hmax / std::max(a_params.segmentMin, 1.0f)));
                     if (n * 2 <= want && std::ranges::all_of(list, [&](std::uint32_t ti) { return a_sources[tris[ti].src].canSplit; })) {
@@ -2321,7 +2347,7 @@ namespace IFol::Analysis
                         }
                         const auto& t = tris[list[k]];
                         res.pieceOfTri[t.src][t.local] = static_cast<std::int16_t>(indexOf[sgm]);
-                        if (tlo[k] < cut - 0.05f) {
+                        if (tlo[k] < cut - 0.05f && !wholeCard[k]) {
                             markShared(list[k]);  // across the cut: drawn with both segments
                         }
                     }

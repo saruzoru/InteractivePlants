@@ -64,6 +64,9 @@ namespace IFol::Analysis
         // borders (hinged pieces, plain statics, models that hang). 2: drooping cards of trees and plants too.
         int   subdivide{ 1 };
         std::uint32_t segments{ 3 };  // a strand that hangs is cut into up to this many segments (1: one piece)
+        // A bough of a tree twice this long or longer bends along its length, in up to four segments about this long
+        // (0: every bough is one piece). Its cards go whole with the segment their middle is in.
+        float boughSegment{ 100.0f };
         float segmentMin{ 26.0f };    // ... none shorter than this
         // A flat card with several roots or vines on it (step 8c) is parted lengthwise into up to this many strands,
         // along the gaps its texture shows between them (1: never). Needs Source::uv and Source::alpha.

@@ -103,13 +103,14 @@ namespace IFol
         s.statics.store(ReadBool(L"bStatics", true));
         s.npcs.store(ReadBool(L"bNPCs", true));
         s.maxNpcs.store(ReadInt(L"iMaxNPCs", 8, 0, 32));
-        s.maxPieces.store(ReadInt(L"iMaxMovingPieces", 160, 8, 600));
-        s.segments.store(ReadInt(L"iStrandSegments", 6, 1, 12));
+        s.maxPieces.store(ReadInt(L"iMaxMovingPieces", 200, 8, 600));
+        s.segments.store(ReadInt(L"iStrandSegments", 12, 1, 12));
         s.cutCards.store(ReadBool(L"bCutFlatCards", true));
         s.strands.store(ReadInt(L"iStrandsPerCard", 4, 1, 8));
         s.strength.store(ReadFloat(L"fStrength", 0.5f, 0.0f, 2.5f));
         s.smallStrength.store(ReadFloat(L"fSmallPlantStrength", 0.5f, 0.0f, 2.0f));
         s.hangStrength.store(ReadFloat(L"fHangingStrength", 1.0f, 0.0f, 4.0f));
+        s.treeStrength.store(ReadFloat(L"fTreeBranchStrength", 1.0f, 0.0f, 4.0f));
         s.stiffness.store(ReadFloat(L"fStiffness", 1.0f, 0.3f, 3.0f));
         s.actorRadius.store(ReadFloat(L"fActorRadius", 22.0f, 5.0f, 80.0f));
         s.releaseDamping.store(ReadFloat(L"fReleaseDamping", 0.22f, 0.05f, 1.5f));
@@ -120,10 +121,10 @@ namespace IFol
         g_lastIniDebugBend = ReadFloat(L"fDebugBendDegrees", 0.0f, -60.0f, 60.0f);
         s.debugBend.store(g_lastIniDebugBend);
         SKSE::log::info(
-            "Settings: enabled={} trees={} plants={} statics={} npcs={} (max {}) maxMovingPieces={} strandSegments={} cutFlatCards={} strandsPerCard={} strength={:.2f} (small plants x{:.2f}, hanging x{:.2f}) stiffness={:.2f} "
+            "Settings: enabled={} trees={} plants={} statics={} npcs={} (max {}) maxMovingPieces={} strandSegments={} cutFlatCards={} strandsPerCard={} strength={:.2f} (small plants x{:.2f}, hanging x{:.2f}, tree branches x{:.2f}) stiffness={:.2f} "
             "actorRadius={:.0f} releaseDamping={:.2f} scanRadius={:.0f} include={} exclude={} debug={}",
             s.enabled.load(), s.trees.load(), s.plants.load(), s.statics.load(), s.npcs.load(), s.maxNpcs.load(), s.maxPieces.load(),
-            s.segments.load(), s.cutCards.load(), s.strands.load(), s.strength.load(), s.smallStrength.load(), s.hangStrength.load(), s.stiffness.load(), s.actorRadius.load(), s.releaseDamping.load(), s.scanRadius.load(), s.include.size(),
+            s.segments.load(), s.cutCards.load(), s.strands.load(), s.strength.load(), s.smallStrength.load(), s.hangStrength.load(), s.treeStrength.load(), s.stiffness.load(), s.actorRadius.load(), s.releaseDamping.load(), s.scanRadius.load(), s.include.size(),
             s.exclude.size(), s.debug.load());
     }
 
@@ -143,6 +144,7 @@ namespace IFol
         WriteFloat(L"fStrength", s.strength.load(), 2);
         WriteFloat(L"fSmallPlantStrength", s.smallStrength.load(), 2);
         WriteFloat(L"fHangingStrength", s.hangStrength.load(), 2);
+        WriteFloat(L"fTreeBranchStrength", s.treeStrength.load(), 2);
         WriteFloat(L"fStiffness", s.stiffness.load(), 2);
         WriteFloat(L"fActorRadius", s.actorRadius.load(), 0);
         WriteFloat(L"fReleaseDamping", s.releaseDamping.load(), 2);

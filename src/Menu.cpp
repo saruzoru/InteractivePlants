@@ -79,6 +79,7 @@ namespace IFol::Menu
             Slider("Bend amount", cfg.strength, 0.0f, 2.5f, "%.2f");
             Slider("Flowers and small plants (x bend amount)", cfg.smallStrength, 0.0f, 2.0f, "%.2f");
             Slider("Hanging vines, roots, moss (x bend amount)", cfg.hangStrength, 0.0f, 4.0f, "%.2f");
+            Slider("Tree branches (x bend amount)", cfg.treeStrength, 0.0f, 4.0f, "%.2f");
             Slider("Stiffness", cfg.stiffness, 0.3f, 3.0f, "%.2f");
             Slider("Swing-back damping", cfg.releaseDamping, 0.05f, 1.5f, "%.2f");
             Slider("Body radius", cfg.actorRadius, 5.0f, 80.0f, "%.0f");
