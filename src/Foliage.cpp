@@ -46,6 +46,7 @@ namespace IFol::Foliage
         constexpr float kShake = 0.45f;           // on a thin trunk: how much of a pushed branch's turn the branches next to it take up
         constexpr float kShakeRange = 220.0f;     // ... falling to nothing this far from it (model units at scale 1)
         constexpr float kShakeWake = 1.5f;        // ... and a resting branch wakes for it from this many degrees
+        constexpr std::size_t kShakeWakesPerTick = 2;  // ... at most this many of them a tick
         constexpr float kDebugRange = 700.0f;
 
         float Dot(const Vec& a, const Vec& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -178,6 +179,10 @@ namespace IFol::Foliage
         std::atomic<std::int64_t>                       g_lastPlayerTickNs{ 0 };
         std::atomic<std::int64_t>                       g_lastAnyTickNs{ 0 };
         std::uint64_t                                   g_statPushes = 0;
+        std::uint32_t                                   g_statWoken = 0;      // pieces woken in the stats window
+        std::uint32_t                                   g_statWokenMost = 0;  // ... most of them in one go (one plant, one tick)
+        double                                          g_wakeWorstUs = 0.0;  // ... and the longest that took
+        double                                          g_scanWorstUs = 0.0;  // the longest look for new plants in the window
         double                                          g_tickSumUs = 0.0;  // time spent in Tick, for the debug stats
         double                                          g_tickWorstUs = 0.0;
         std::uint32_t                                   g_tickCount = 0;
@@ -554,71 +559,102 @@ namespace IFol::Foliage
             }
         }
 
-        void SetActive(Plant& a_plant, std::uint32_t a_top, bool a_active)
+        // Wakes the families of these first-level pieces (each with everything that sits on it). The plant's own
+        // shapes are rebuilt once for all of them: that pass goes over every triangle of the plant, and waking ten
+        // boughs one by one in a frame cost ten of them.
+        void Wake(Plant& a_plant, const std::vector<std::uint32_t>& a_tops)
         {
+            if (a_tops.empty()) {
+                return;
+            }
+            const auto  start = std::chrono::steady_clock::now();
             auto&       model = *a_plant.model;
             const auto& pieces = model.result.pieces;
-            auto        family = [&](std::uint32_t i) { return model.topOf[i] == a_top; };
-            if (a_active) {
-                for (std::uint32_t i = 0; i < pieces.size(); ++i) {
-                    if (family(i)) {
-                        a_plant.activeMask[i] = 1;
-                    }
+            static thread_local std::vector<std::uint8_t> waking;
+            waking.assign(pieces.size(), 0);
+            for (const auto top : a_tops) {
+                waking[top] = 1;
+            }
+            auto family = [&](std::uint32_t i) { return waking[model.topOf[i]] != 0; };
+            for (std::uint32_t i = 0; i < pieces.size(); ++i) {
+                if (family(i)) {
+                    a_plant.activeMask[i] = 1;
                 }
-                Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
-                bool failed = false;
-                for (std::uint32_t i = 0; i < pieces.size(); ++i) {
-                    if (!family(i)) {
-                        continue;
-                    }
-                    auto& st = a_plant.pieces[i];
-                    st = PieceState{};
-                    if (Pieces::MakeClones(model, a_plant.shapes, i, st.clones)) {
-                        st.active = true;
-                        ++g_activePieces;
-                    } else {
-                        a_plant.activeMask[i] = 0;
-                        failed = true;
-                        if (GetSettings().debug.load(std::memory_order_relaxed)) {
-                            SKSE::log::warn("{:08X} {}: piece {} could not be drawn on its own", a_plant.formID, model.path, i);
-                        }
-                    }
+            }
+            Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
+            bool          again = false;
+            std::uint32_t woken = 0;
+            for (std::uint32_t i = 0; i < pieces.size(); ++i) {
+                if (!family(i)) {
+                    continue;
                 }
-                if (failed) {
-                    Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
-                }
-                if (a_plant.pieces[a_top].active) {
-                    ++a_plant.activeTop;
-                    PlacePivots(a_plant, a_top);
+                auto& st = a_plant.pieces[i];
+                st = PieceState{};
+                if (Pieces::MakeClones(model, a_plant.shapes, i, st.clones)) {
+                    st.active = true;
+                    ++g_activePieces;
+                    ++woken;
                 } else {
-                    a_plant.pieces[a_top].blocked = true;
-                    // without the piece itself its children have nothing to sit on
-                    for (std::uint32_t i = 0; i < pieces.size(); ++i) {
-                        if (family(i) && a_plant.pieces[i].active) {
-                            Pieces::ReleaseClones(a_plant.pieces[i].clones, a_plant.model);
-                            a_plant.pieces[i].active = false;
-                            a_plant.activeMask[i] = 0;
-                            --g_activePieces;
-                        }
+                    a_plant.activeMask[i] = 0;
+                    again = true;
+                    if (GetSettings().debug.load(std::memory_order_relaxed)) {
+                        SKSE::log::warn("{:08X} {}: piece {} could not be drawn on its own", a_plant.formID, model.path, i);
                     }
-                    Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
                 }
-            } else {
+            }
+            for (const auto top : a_tops) {
+                if (a_plant.pieces[top].active) {
+                    ++a_plant.activeTop;
+                    PlacePivots(a_plant, top);
+                    continue;
+                }
+                a_plant.pieces[top].blocked = true;
+                // without the piece itself its children have nothing to sit on
                 for (std::uint32_t i = 0; i < pieces.size(); ++i) {
-                    if (family(i) && a_plant.pieces[i].active) {
+                    if (model.topOf[i] == top && a_plant.pieces[i].active) {
                         Pieces::ReleaseClones(a_plant.pieces[i].clones, a_plant.model);
                         a_plant.pieces[i].active = false;
                         a_plant.activeMask[i] = 0;
-                        if (g_activePieces > 0) {
-                            --g_activePieces;
-                        }
+                        --g_activePieces;
+                        again = true;
                     }
                 }
+            }
+            if (again) {
+                Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
+            }
+            g_statWoken += woken;
+            g_statWokenMost = std::max(g_statWokenMost, woken);
+            g_wakeWorstUs = std::max(g_wakeWorstUs, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count());
+        }
+
+        // Hands the families of these first-level pieces back to the plant, again with one rebuild for all.
+        void Sleep(Plant& a_plant, const std::vector<std::uint32_t>& a_tops)
+        {
+            if (a_tops.empty()) {
+                return;
+            }
+            auto&       model = *a_plant.model;
+            const auto& pieces = model.result.pieces;
+            static thread_local std::vector<std::uint8_t> resting;
+            resting.assign(pieces.size(), 0);
+            for (const auto top : a_tops) {
+                resting[top] = 1;
                 if (a_plant.activeTop > 0) {
                     --a_plant.activeTop;
                 }
-                Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
             }
+            for (std::uint32_t i = 0; i < pieces.size(); ++i) {
+                if (resting[model.topOf[i]] && a_plant.pieces[i].active) {
+                    Pieces::ReleaseClones(a_plant.pieces[i].clones, a_plant.model);
+                    a_plant.pieces[i].active = false;
+                    a_plant.activeMask[i] = 0;
+                    if (g_activePieces > 0) {
+                        --g_activePieces;
+                    }
+                }
+            }
+            Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
         }
 
         void SimulatePlant(Plant& a_plant, float a_dt, const std::vector<ActorInfo>& a_actors, const Vec& a_playerPos)
@@ -717,11 +753,21 @@ namespace IFol::Foliage
                     }
                 }
             }
-            for (std::uint32_t i = 0; i < defs.size(); ++i) {
-                if (reached[i] == 2 && g_activePieces < maxPieces) {
-                    SetActive(a_plant, i, true);
+            static thread_local std::vector<std::uint32_t> tops;
+            tops.clear();
+            {
+                // as many families as fit under the limit (the last one may pass it: a family wakes as a whole)
+                std::uint32_t awake = g_activePieces;
+                for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                    if (reached[i] == 2 && awake < maxPieces) {
+                        tops.push_back(i);
+                        for (std::uint32_t k = i; k < defs.size(); ++k) {
+                            awake += model.topOf[k] == i ? 1 : 0;
+                        }
+                    }
                 }
             }
+            Wake(a_plant, tops);
             if (a_plant.activeTop == 0) {
                 return;
             }
@@ -846,6 +892,7 @@ namespace IFol::Foliage
                 }
                 const float   range = kShakeRange / scale;
                 std::uint32_t woken = 0;
+                tops.clear();
                 for (std::uint32_t k = 0; k < defs.size() && !pushed.empty(); ++k) {
                     auto& st = a_plant.pieces[k];
                     if (defs[k].parent >= 0 || st.blocked || st.locked || (st.active && st.contact)) {
@@ -868,17 +915,19 @@ namespace IFol::Foliage
                     const Vec axis = V(defs[k].axis);
                     lean -= axis * (Dot(lean, axis) * (defs[k].shear ? 1.0f : 0.65f));
                     if (!st.active) {
-                        // not into the last quarter of the pieces that may move: that is kept for what a body touches
-                        if (Len(lean) < kShakeWake * kDegToRad || g_activePieces + maxPieces / 4 >= maxPieces) {
+                        // Not into the last quarter of the pieces that may move: that is kept for what a body touches.
+                        // And only a few a tick: a new piece costs a copy of its shape, and a crown that woke in one
+                        // frame was felt as a hitch. The rest follow in the next frames.
+                        if (Len(lean) < kShakeWake * kDegToRad || g_activePieces + maxPieces / 4 >= maxPieces || tops.size() >= kShakeWakesPerTick) {
                             continue;
                         }
-                        SetActive(a_plant, k, true);
-                        if (!a_plant.pieces[k].active) {
-                            continue;
-                        }
-                        ++woken;
+                        tops.push_back(k);
                     }
                     shaken[k] = lean;
+                }
+                Wake(a_plant, tops);
+                for (const auto k : tops) {
+                    woken += a_plant.pieces[k].active ? 1 : 0;
                 }
                 if (woken > 0 && debug && a_plant.shakeLogCooldown <= 0.0f) {
                     a_plant.shakeLogCooldown = 2.0f;
@@ -973,6 +1022,7 @@ namespace IFol::Foliage
                     Pieces::MoveClone(clone, a_plant.shapes[clone.shape], world);
                 }
             }
+            tops.clear();
             for (std::uint32_t i = 0; i < defs.size(); ++i) {
                 if (defs[i].parent >= 0 || !a_plant.pieces[i].active) {
                     continue;
@@ -1004,9 +1054,10 @@ namespace IFol::Foliage
                     }
                 }
                 if (top.restTime > kRestSeconds && !forced) {
-                    SetActive(a_plant, i, false);
+                    tops.push_back(i);
                 }
             }
+            Sleep(a_plant, tops);
         }
 
         void Tick(RE::PlayerCharacter* a_player, float a_delta, bool a_fromFreeCam)
@@ -1023,7 +1074,9 @@ namespace IFol::Foliage
             g_rescanTimer -= dt;
             if (g_rescanTimer <= 0.0f) {
                 g_rescanTimer = kRescanInterval;
+                const auto scanStart = std::chrono::steady_clock::now();
                 Rescan(a_player, actors);
+                g_scanWorstUs = std::max(g_scanWorstUs, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - scanStart).count());
             }
             const Vec     playerPos = a_player->GetPosition();
             std::uint32_t trees = 0, plants = 0, statics = 0;
@@ -1063,12 +1116,16 @@ namespace IFol::Foliage
                 if (g_statTimer >= kStatInterval) {
                     g_statTimer = 0.0f;
                     if (trees || plants || statics) {
-                        SKSE::log::info("stats 5s: actors={} tracked={}/{}/{} (tree/plant/static) models={} (+{} waiting) awake pieces={} draws={} (+{} parked) pushes={} tick={:.0f}/{:.0f} us (mean/worst) freeCam={}",
+                        SKSE::log::info("stats 5s: actors={} tracked={}/{}/{} (tree/plant/static) models={} (+{} waiting) awake pieces={} draws={} (+{} parked) pushes={} tick={:.0f}/{:.0f} us (mean/worst) woken={} (most in one go {}, slowest {:.0f} us) scan worst {:.0f} us freeCam={}",
                             actors.size(), trees, plants, statics, Pieces::ModelCount(), Pieces::PendingModels(), g_activePieces, Pieces::LiveClones(),
                             Pieces::ParkedClones(), g_statPushes, g_tickCount ? g_tickSumUs / static_cast<double>(g_tickCount) : 0.0, g_tickWorstUs,
-                            a_fromFreeCam ? 1 : 0);
+                            g_statWoken, g_statWokenMost, g_wakeWorstUs, g_scanWorstUs, a_fromFreeCam ? 1 : 0);
                     }
                     g_statPushes = 0;
+                    g_statWoken = 0;
+                    g_statWokenMost = 0;
+                    g_wakeWorstUs = 0.0;
+                    g_scanWorstUs = 0.0;
                     g_tickSumUs = 0.0;
                     g_tickWorstUs = 0.0;
                     g_tickCount = 0;
