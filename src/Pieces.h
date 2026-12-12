@@ -130,6 +130,7 @@ namespace IFol::Pieces
         std::vector<std::vector<PieceShape>> pieceShapes;  // per piece
         std::vector<std::uint32_t>           topOf;        // per piece: the first-level piece it sits on (itself for one)
         float                                smallPlant{ 0.0f };  // 0..1: how much of a small plant it is (a flower: short pieces)
+        float                                thinTrunk{ 0.0f };   // 0..1: a young tree, its trunk as thin as a branch: it shakes as a whole
         Vec                                  boundCenter;  // of everything that can move, model space
         float                                boundRadius{ 0.0f };
         bool                                 loggedFirstUse{ false };

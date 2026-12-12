@@ -125,6 +125,9 @@ namespace IFol::Analysis
             partedCards{ 0 }, partings{ 0 }, unfolded{ 0 }, rehung{ 0 };
         float mergeDist{ 0.0f };
         float millis{ 0.0f };
+        // How thick the wood is that stays put (the radius of its thickest island, 0: there is none). A thin trunk
+        // shakes as a whole when something pushes through its branches.
+        float coreRadius{ 0.0f };
     };
 
     Result Analyse(const std::vector<Source>& a_sources, const Params& a_params);

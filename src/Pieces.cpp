@@ -411,6 +411,9 @@ namespace IFol::Pieces
                 const float low = std::clamp((130.0f - (res.zmax - res.zmin)) / 30.0f, 0.0f, 1.0f);  // flower 60-100, sapling 120+
                 a_model.smallPlant = std::clamp((65.0f - sum / count) / 8.0f, 0.0f, 1.0f) * low;  // flower 38, clover 55, fern 66+
             }
+            // A young tree stands on a trunk as thin as a branch (radius 1 to 4; a grown tree 10 and up): pushing through
+            // its lower branches shakes all of it, the crown above the body too.
+            a_model.thinTrunk = a_model.grown && !res.hanging && res.coreRadius > 0.0f ? std::clamp((7.0f - res.coreRadius) / 4.0f, 0.0f, 1.0f) : 0.0f;
 
             const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
             if (GetSettings().debug.load(std::memory_order_relaxed)) {
@@ -420,7 +423,9 @@ namespace IFol::Pieces
                 }
                 SKSE::log::info("model {}: {} tris, {} islands, {} rigid tris, {} pieces + {} sub-pieces ({} strand segments, {} hinged on the model's surface, {} cards cut with {} new vertices, {} cards parted along {} gaps between their strands, {} unfolded, {} re-hung, {} lying on the ground), {} tris can move{}{} ({:.1f} ms)",
                     a_model.path, res.triangles, res.islands, res.rigidTris, top, res.pieces.size() - top, res.segments, res.hinged, res.split, addedVertices, res.partedCards, res.partings, res.unfolded, res.rehung, res.groundFlat, res.pieceTris,
-                    res.hanging ? ", hanging" : "", a_model.smallPlant > 0.0f ? fmt::format(", small plant {:.2f}", a_model.smallPlant) : std::string(), ms);
+                    res.hanging ? ", hanging" : "", (a_model.smallPlant > 0.0f ? fmt::format(", small plant {:.2f}", a_model.smallPlant) : std::string()) +
+                        (a_model.thinTrunk > 0.0f ? fmt::format(", thin trunk {:.2f}", a_model.thinTrunk) : std::string()),
+                    ms);
             }
             a_model.state.store(res.pieces.empty() ? Model::State::kEmpty : Model::State::kReady, std::memory_order_release);
         }

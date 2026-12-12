@@ -43,6 +43,9 @@ namespace IFol::Foliage
         constexpr float kLimbReach = 9.0f;        // a thin limb gives way this much sooner: its own collision stops the body at its bark
         constexpr float kRestSeconds = 0.75f;     // a piece is handed back to the plant after resting this long
         constexpr float kWakeMargin = 16.0f;      // a piece wakes when a body is this close to touching it (a sprinter moves 8 to 10 a frame)
+        constexpr float kShake = 0.45f;           // on a thin trunk: how much of a pushed branch's turn the branches next to it take up
+        constexpr float kShakeRange = 220.0f;     // ... falling to nothing this far from it (model units at scale 1)
+        constexpr float kShakeWake = 1.5f;        // ... and a resting branch wakes for it from this many degrees
         constexpr float kDebugRange = 700.0f;
 
         float Dot(const Vec& a, const Vec& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -158,6 +161,7 @@ namespace IFol::Foliage
             std::uint32_t                   activeTop{ 0 };
             Category                        category{ Category::kPlant };
             float                           logCooldown{ 0.0f };
+            float                           shakeLogCooldown{ 0.0f };
         };
 
         Status      g_status;
@@ -824,6 +828,63 @@ namespace IFol::Foliage
                 }
             }
 
+            // A young tree shakes as a whole: its trunk is as thin as its branches, so what is not touched (the crown
+            // above the body) leans the way the touched branches lean, less the farther from them it grows. The lean is
+            // where such a branch rests while the others are held; let go, all of them swing back.
+            static thread_local std::vector<Vec>           shaken;
+            static thread_local std::vector<std::uint32_t> pushed;
+            shaken.assign(defs.size(), Vec());
+            a_plant.shakeLogCooldown = std::max(0.0f, a_plant.shakeLogCooldown - a_dt);
+            if (model.thinTrunk > 0.0f && capCount > 0 && !forced) {
+                pushed.clear();
+                for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                    const auto& st = a_plant.pieces[i];
+                    if (defs[i].parent < 0 && st.active && st.contact && Len(st.theta) > 0.5f * kDegToRad) {
+                        pushed.push_back(i);
+                    }
+                }
+                const float   range = kShakeRange / scale;
+                std::uint32_t woken = 0;
+                for (std::uint32_t k = 0; k < defs.size() && !pushed.empty(); ++k) {
+                    auto& st = a_plant.pieces[k];
+                    if (defs[k].parent >= 0 || st.blocked || st.locked || (st.active && st.contact)) {
+                        continue;
+                    }
+                    Vec   sum;
+                    float total = 0.0f, nearest = 0.0f;
+                    for (const auto j : pushed) {
+                        const float w = 1.0f - Len(V(defs[k].pivot) - V(defs[j].pivot)) / range;
+                        if (w > 0.0f) {
+                            sum += a_plant.pieces[j].theta * w;
+                            total += w;
+                            nearest = std::max(nearest, w);
+                        }
+                    }
+                    if (total <= 0.0f) {
+                        continue;
+                    }
+                    Vec       lean = sum * (model.thinTrunk * kShake * nearest / total);
+                    const Vec axis = V(defs[k].axis);
+                    lean -= axis * (Dot(lean, axis) * (defs[k].shear ? 1.0f : 0.65f));
+                    if (!st.active) {
+                        // not into the last quarter of the pieces that may move: that is kept for what a body touches
+                        if (Len(lean) < kShakeWake * kDegToRad || g_activePieces + maxPieces / 4 >= maxPieces) {
+                            continue;
+                        }
+                        SetActive(a_plant, k, true);
+                        if (!a_plant.pieces[k].active) {
+                            continue;
+                        }
+                        ++woken;
+                    }
+                    shaken[k] = lean;
+                }
+                if (woken > 0 && debug && a_plant.shakeLogCooldown <= 0.0f) {
+                    a_plant.shakeLogCooldown = 2.0f;
+                    SKSE::log::info("shake {:08X} {}: {} branches pushed, {} more woken to sway with them", a_plant.formID, model.path, pushed.size(), woken);
+                }
+            }
+
             // springs
             const int   steps = std::clamp(static_cast<int>(std::ceil(a_dt * 120.0f)), 1, 8);
             const float h = a_dt / static_cast<float>(steps);
@@ -845,7 +906,7 @@ namespace IFol::Foliage
                 const float mine = strengthOf(def);
                 const float maxAngle = std::min((def.chain ? std::min(kp.maxAngle, kChainAngle) : kp.maxAngle) * mine, 80.0f) * kDegToRad;
                 // the strand above it tilted: it falls back towards plumb
-                const Vec rest = def.chain && parentState ? parentState->tilt * -kPlumb : Vec();
+                const Vec rest = def.chain && parentState ? parentState->tilt * -kPlumb : shaken[i];
 
                 Vec  target = st.theta;
                 bool contact = st.contact && st.pushWeight > 0.0f;

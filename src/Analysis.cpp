@@ -1201,6 +1201,146 @@ namespace IFol::Analysis
             }
         }
 
+        // An island can pass through the core's surface with none of its vertices near a point of it: a branch that
+        // starts on the centre line of a wide trunk, a card standing in the bark. It grows from the core where it comes
+        // out of it. Measured by distance alone such a branch was hung on whatever its tip came near, and a whole whorl
+        // of boughs became one piece that turned about a point none of them starts at.
+        std::vector<V3>           pierceAt(comps.size());
+        std::vector<std::uint8_t> pierced(comps.size(), 0);
+        for (const auto& c : comps) {
+            if (c.rigid) {
+                res.coreRadius = std::max(res.coreRadius, c.radius);
+            }
+        }
+        // (trees and plants only: what comes out of a cliff or a wall hinges on that surface, step 7b)
+        if (coreExists && a_params.grown) {
+            struct Solid
+            {
+                V3 a, b, c, lo, hi;
+            };
+            std::vector<Solid> solid;
+            for (const auto& c : comps) {
+                if (!c.rigid) {
+                    continue;
+                }
+                for (const auto ti : c.tris) {
+                    Solid s{ wpos[tris[ti].v[0]], wpos[tris[ti].v[1]], wpos[tris[ti].v[2]], {}, {} };
+                    s.lo = { std::min({ s.a.x, s.b.x, s.c.x }), std::min({ s.a.y, s.b.y, s.c.y }), std::min({ s.a.z, s.b.z, s.c.z }) };
+                    s.hi = { std::max({ s.a.x, s.b.x, s.c.x }), std::max({ s.a.y, s.b.y, s.c.y }), std::max({ s.a.z, s.b.z, s.c.z }) };
+                    solid.push_back(s);
+                }
+            }
+            // the core's triangles in a grid of cells; a triangle too big for that is looked at every time
+            const float                                                    cell = 48.0f;
+            std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> cells;
+            std::vector<std::uint32_t>                                     wide;
+            auto cellOf = [&](float a_x) { return static_cast<std::int64_t>(std::floor(a_x / cell)); };
+            auto keyOf = [](std::int64_t a_x, std::int64_t a_y, std::int64_t a_z) {
+                return (static_cast<std::uint64_t>(a_x) & 0x1FFFFF) | ((static_cast<std::uint64_t>(a_y) & 0x1FFFFF) << 21) |
+                       ((static_cast<std::uint64_t>(a_z) & 0x1FFFFF) << 42);
+            };
+            for (std::uint32_t si = 0; si < solid.size(); ++si) {
+                const auto&        s = solid[si];
+                const std::int64_t x0 = cellOf(s.lo.x), x1 = cellOf(s.hi.x), y0 = cellOf(s.lo.y), y1 = cellOf(s.hi.y), z0 = cellOf(s.lo.z), z1 = cellOf(s.hi.z);
+                if ((x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 512) {
+                    wide.push_back(si);
+                    continue;
+                }
+                for (auto x = x0; x <= x1; ++x) {
+                    for (auto y = y0; y <= y1; ++y) {
+                        for (auto z = z0; z <= z1; ++z) {
+                            cells[keyOf(x, y, z)].push_back(si);
+                        }
+                    }
+                }
+            }
+            // where the segment p-q passes through the triangle (not where the two merely touch)
+            auto crosses = [](const V3& p, const V3& q, const V3& a, const V3& b, const V3& c, V3& a_out) {
+                const V3    d = q - p, e1 = b - a, e2 = c - a;
+                const V3    h = Cross(d, e2);
+                const float det = Dot(e1, h);
+                if (std::fabs(det) < 1e-7f) {
+                    return false;
+                }
+                const float f = 1.0f / det;
+                const V3    s = p - a;
+                const float u = f * Dot(s, h);
+                if (u < 1e-3f || u > 1.0f - 1e-3f) {
+                    return false;
+                }
+                const V3    k = Cross(s, e1);
+                const float v = f * Dot(d, k);
+                if (v < 1e-3f || u + v > 1.0f - 1e-3f) {
+                    return false;
+                }
+                const float t = f * Dot(e2, k);
+                if (t < 1e-3f || t > 1.0f - 1e-3f) {
+                    return false;
+                }
+                a_out = p + d * t;
+                return true;
+            };
+            std::vector<std::uint32_t> seenIn(solid.size(), kNoComp), nearby;
+            std::uint32_t              round = 0;
+            for (std::uint32_t ci = 0; ci < comps.size() && !solid.empty(); ++ci) {
+                const auto& c = comps[ci];
+                if (c.rigid || c.limb || c.parent != kNone || c.tris.size() > 4000) {
+                    continue;
+                }
+                V3            sum;
+                std::uint32_t count = 0;
+                for (const auto ti : c.tris) {
+                    const V3 q[3] = { wpos[tris[ti].v[0]], wpos[tris[ti].v[1]], wpos[tris[ti].v[2]] };
+                    const V3 lo{ std::min({ q[0].x, q[1].x, q[2].x }), std::min({ q[0].y, q[1].y, q[2].y }), std::min({ q[0].z, q[1].z, q[2].z }) };
+                    const V3 hi{ std::max({ q[0].x, q[1].x, q[2].x }), std::max({ q[0].y, q[1].y, q[2].y }), std::max({ q[0].z, q[1].z, q[2].z }) };
+                    const std::int64_t x0 = cellOf(lo.x), x1 = cellOf(hi.x), y0 = cellOf(lo.y), y1 = cellOf(hi.y), z0 = cellOf(lo.z), z1 = cellOf(hi.z);
+                    nearby = wide;
+                    ++round;
+                    if ((x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 4096) {
+                        continue;  // a card as big as the model: left to the distance test
+                    }
+                    for (auto x = x0; x <= x1; ++x) {
+                        for (auto y = y0; y <= y1; ++y) {
+                            for (auto z = z0; z <= z1; ++z) {
+                                const auto it = cells.find(keyOf(x, y, z));
+                                if (it == cells.end()) {
+                                    continue;
+                                }
+                                for (const auto si : it->second) {
+                                    if (seenIn[si] != round) {
+                                        seenIn[si] = round;
+                                        nearby.push_back(si);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (const auto si : nearby) {
+                        const auto& s = solid[si];
+                        if (s.lo.x > hi.x || s.hi.x < lo.x || s.lo.y > hi.y || s.hi.y < lo.y || s.lo.z > hi.z || s.hi.z < lo.z) {
+                            continue;
+                        }
+                        const V3 e[3] = { s.a, s.b, s.c };
+                        V3       x;
+                        for (int k = 0; k < 3; ++k) {
+                            if (crosses(q[k], q[(k + 1) % 3], s.a, s.b, s.c, x)) {
+                                sum = sum + x;
+                                ++count;
+                            }
+                            if (crosses(e[k], e[(k + 1) % 3], q[0], q[1], q[2], x)) {
+                                sum = sum + x;
+                                ++count;
+                            }
+                        }
+                    }
+                }
+                if (count > 0) {
+                    pierced[ci] = 1;
+                    pierceAt[ci] = sum * (1.0f / static_cast<float>(count));
+                }
+            }
+        }
+
         // ---- 4. hang every island on its support: wood first, then fixed cards, then free cards ----
         std::vector<std::vector<std::uint32_t>> seamKids(comps.size());  // free islands welded to a fixed island
         std::vector<std::uint8_t>               hung(comps.size(), 0);
@@ -1298,9 +1438,9 @@ namespace IFol::Analysis
                     hang(ci);
                     continue;
                 }
-                if (coreExists && c.coreMin <= a_params.touch) {
+                if (coreExists && (pierced[ci] || c.coreMin <= a_params.touch)) {
                     c.parent = kCore;
-                    c.pivot = contactPivot(c, c.coreMin);
+                    c.pivot = pierced[ci] && !c.ownSeam ? pierceAt[ci] : contactPivot(c, c.coreMin);
                     hang(ci);
                     continue;
                 }
