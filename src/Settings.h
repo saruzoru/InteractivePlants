@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Saruzoru
+#pragma once
+
+namespace IFol
+{
+    // Read at load (Data/SKSE/Plugins/InteractivePlants.ini) and editable live from the F1 menu: atomics only,
+    // except the two path lists, which are read once at load. Distances in game units.
+    struct Settings
+    {
+        std::atomic<bool>  enabled{ true };
+        std::atomic<bool>  trees{ true };     // trees with a trunk and boughs
+        std::atomic<bool>  plants{ true };    // bushes, shrubs, ferns, flowers, hanging moss
+        std::atomic<bool>  statics{ true };   // dead and fallen trees, driftwood, vines placed as plain statics
+        std::atomic<bool>  npcs{ true };      // NPCs and creatures push too, not only the player
+        std::atomic<int>   maxNpcs{ 8 };      // only this many, the ones nearest the player
+        std::atomic<int>   maxPieces{ 160 };  // pieces that may be moving at one time
+        std::atomic<int>   segments{ 6 };     // a hanging strand bends in up to this many segments (read when a model is first seen)
+        std::atomic<int>   strands{ 4 };      // a root or vine card is parted into up to this many strands, 1 = never (same; needs cutCards)
+        std::atomic<bool>  cutCards{ true };  // flat root, vine and moss cards are cut across so they bend in segments too (same)
+        std::atomic<float> strength{ 0.5f };  // scales how far pieces may turn
+        std::atomic<float> smallStrength{ 0.5f };  // ... times this for flowers and other small plants
+        std::atomic<float> hangStrength{ 1.0f };   // ... times this for hanging vines, roots and moss
+        std::atomic<float> stiffness{ 1.0f }; // scales how fast pieces swing
+        std::atomic<float> actorRadius{ 22.0f };     // body radius of a human-sized actor (scaled by actor scale)
+        std::atomic<float> releaseDamping{ 0.22f };  // damping ratio while swinging back (lower = more wobble)
+        std::atomic<float> scanRadius{ 3000.0f };    // how far around the player plants and NPCs are looked for
+        std::atomic<bool>  debug{ false };
+        std::atomic<float> debugBend{ 0.0f };  // test aid: swing every piece near the player this many degrees
+
+        // Plain statics count as plants only when their model path contains one of 'include'. A path containing one
+        // of 'exclude' is never touched, whatever its type.
+        std::vector<std::string> include;
+        std::vector<std::string> exclude;
+    };
+
+    Settings& GetSettings();
+    void      LoadSettings();
+    void      SaveSettings();
+    void      ReloadDebugKeys();  // main thread, about once a second while bDebugLog=1
+}

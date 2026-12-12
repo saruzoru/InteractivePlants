@@ -1,0 +1,1052 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Saruzoru
+//
+// Finds the plants close to actors, pushes their pieces out of the way and lets them swing back.
+//
+// A plant model is split into pieces once (Analysis, on a worker thread): boughs, twigs, leaf and needle clusters,
+// moss strands. A piece that an actor touches is drawn on its own (Pieces) and turned about the point where it grows
+// from its support; leaf clusters turn again on their bough, and a hanging strand is a chain of segments. Nothing
+// depends on bone names or a data file, so any tree, bush, dead tree or hanging plant of any mod works the same way.
+//
+// A strand that hangs out of a ceiling turns where it leaves the ceiling, not at its root inside it: a ray along the
+// strand finds that point when the strand wakes.
+//
+// Addresses used: CommonLibSSE-NG vtables (VTABLE_PlayerCharacter slot 0xAD, VTABLE_FreeCameraState slot 0x03), what
+// Pieces.cpp lists, and for the ceiling ray CommonLibSSE-NG's own wrappers: TESObjectCELL::GetbhkWorld
+// (RELOCATION_ID(18536, 18995)), bhkWorld::GetWorldScale (231896, 188105), bhkWorld::PickObject (virtual, slot 0x33)
+// and TESHavokUtilities::FindCollidableRef. No RELOCATION_ID of our own.
+#include "Foliage.h"
+
+#include "Pieces.h"
+#include "Settings.h"
+
+namespace IFol::Foliage
+{
+    namespace
+    {
+        using Vec = RE::NiPoint3;
+        using Pieces::Affine;
+
+        constexpr float kDegToRad = 0.0174532925f;
+        constexpr float kTwoPi = 6.2831853f;
+        constexpr float kRescanInterval = 0.25f;
+        constexpr float kStatInterval = 5.0f;
+        constexpr float kContactGain = 9.0f;      // how hard a touching actor wins against the piece's own spring
+        constexpr float kContactHz = 4.5f;        // ... and at least this fast, so slow pieces do not lag behind a runner
+        constexpr float kSkin = 6.0f;             // pieces start to give way this far from the body
+        constexpr float kExtraReach = 16.0f;      // more room per point of bend amount above 1
+        constexpr float kParentShare = 0.5f;      // how much of a push on a leaf cluster reaches its bough
+        constexpr float kPlumb = 0.55f;           // how much a segment of a hanging strand falls back to plumb when the strand above it tilts
+        constexpr float kChainAngle = 32.0f;      // degrees a segment may turn against the one above it
+        constexpr int   kMaxUp = 12;              // levels above a touched piece that feel the push
+        constexpr float kWoodRadius = 2.5f;       // a limb this thick (radius, about 3.5 cm) bends the full wood angle
+        constexpr float kLimbReach = 9.0f;        // a thin limb gives way this much sooner: its own collision stops the body at its bark
+        constexpr float kRestSeconds = 0.75f;     // a piece is handed back to the plant after resting this long
+        constexpr float kDebugRange = 700.0f;
+
+        float Dot(const Vec& a, const Vec& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+        Vec   Cross(const Vec& a, const Vec& b) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
+        float Len(const Vec& a) { return std::sqrt(Dot(a, a)); }
+        float HorizDist(const Vec& a, const Vec& b) { return std::hypot(a.x - b.x, a.y - b.y); }
+        Vec   V(const Analysis::V3& a) { return { a.x, a.y, a.z }; }
+        Vec   Xf(const Affine& m, const Vec& p) { return m.a * p + m.b; }
+
+        RE::NiMatrix3 AxisAngle(const Vec& a_rotVec)
+        {
+            RE::NiMatrix3 m;  // identity
+            const float   angle = Len(a_rotVec);
+            if (angle < 1e-7f) {
+                return m;
+            }
+            const Vec   k = a_rotVec / angle;
+            const float c = std::cos(angle), s = std::sin(angle), t = 1.0f - c;
+            m.entry[0][0] = t * k.x * k.x + c;
+            m.entry[0][1] = t * k.x * k.y - s * k.z;
+            m.entry[0][2] = t * k.x * k.z + s * k.y;
+            m.entry[1][0] = t * k.x * k.y + s * k.z;
+            m.entry[1][1] = t * k.y * k.y + c;
+            m.entry[1][2] = t * k.y * k.z - s * k.x;
+            m.entry[2][0] = t * k.x * k.z - s * k.y;
+            m.entry[2][1] = t * k.y * k.z + s * k.x;
+            m.entry[2][2] = t * k.z * k.z + c;
+            return m;
+        }
+
+        // How a piece stands for a given turn: a rotation about its pivot, or for a piece with a wide base (a bush
+        // base, a moss curtain) a shear that leaves the base where it is.
+        Affine PieceMotion(const Analysis::Piece& a_piece, const Vec& a_theta, const Vec& a_pivot)
+        {
+            Affine     m;
+            const Vec& pivot = a_pivot;
+            if (a_piece.shear) {
+                const Vec   axis = V(a_piece.axis);
+                const Vec   u = Cross(a_theta, axis);
+                const float uu[3] = { u.x, u.y, u.z };
+                const float aa[3] = { axis.x, axis.y, axis.z };
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = 0; j < 3; ++j) {
+                        m.a.entry[i][j] = (i == j ? 1.0f : 0.0f) + uu[i] * aa[j];
+                    }
+                }
+            } else {
+                m.a = AxisAngle(a_theta);
+            }
+            m.b = pivot - m.a * pivot;
+            return m;
+        }
+
+        Vec ClosestOnSegment(const Vec& a, const Vec& b, const Vec& p)
+        {
+            const Vec   ab = b - a;
+            const float e = Dot(ab, ab);
+            if (e < 1e-6f) {
+                return a;
+            }
+            return a + ab * std::clamp(Dot(p - a, ab) / e, 0.0f, 1.0f);
+        }
+
+        struct ActorInfo
+        {
+            Vec   a0;  // capsule axis bottom / top
+            Vec   a1;
+            float radius{ 0.0f };
+        };
+
+        struct Capsule  // an actor in a plant's model space
+        {
+            Vec   a0, a1;
+            float radius{ 0.0f };
+        };
+
+        struct PieceState
+        {
+            Vec                        theta;  // turn, as a rotation vector in the frame of what it sits on
+            Vec                        omega;
+            Vec                        deltaOmega;  // change of omega in the last tick: children lag behind it
+            Vec                        push;        // sum of the turns that would free each touching point
+            Vec                        tilt;        // its own turn and those of everything it sits on
+            Vec                        pivot;       // model space: the piece's pivot, or lower where it leaves a ceiling
+            float                      pushWeight{ 0.0f };
+            float                      restTime{ 0.0f };
+            bool                       active{ false };
+            bool                       blocked{ false };  // could not be drawn on its own: left alone on this plant
+            bool                       contact{ false };
+            bool                       locked{ false };   // wholly inside the ceiling: does not turn
+            Affine                     motion;  // model space, with the parent's motion
+            std::vector<Pieces::Clone> clones;
+        };
+
+        enum class Category : std::uint8_t
+        {
+            kTree,
+            kPlant,
+            kStatic
+        };
+
+        struct Plant
+        {
+            RE::ObjectRefHandle             ref;
+            RE::FormID                      formID{ 0 };
+            RE::NiPointer<RE::NiAVObject>   root;
+            RE::NiPointer<RE::NiSwitchNode> switchNode;
+            std::int32_t                    switchIndex{ -1 };
+            std::shared_ptr<Pieces::Model>  model;
+            std::vector<Pieces::ShapeInst>  shapes;
+            std::vector<PieceState>         pieces;
+            std::vector<std::uint8_t>       activeMask;
+            std::uint32_t                   activeTop{ 0 };
+            Category                        category{ Category::kPlant };
+            float                           logCooldown{ 0.0f };
+        };
+
+        Status      g_status;
+        std::mutex  g_lastPushLock;
+        std::string g_lastPushText = "none yet";
+
+        // main thread only
+        std::unordered_map<RE::FormID, Plant>           g_plants;
+        std::unordered_map<RE::FormID, RE::NiAVObject*> g_skip;  // 3D that was looked at and has nothing to move
+        float                                           g_rescanTimer = 0.0f;
+        float                                           g_statTimer = 0.0f;
+        float                                           g_time = 0.0f;
+        std::uint32_t                                   g_activePieces = 0;
+        std::atomic<std::int64_t>                       g_lastPlayerTickNs{ 0 };
+        std::atomic<std::int64_t>                       g_lastAnyTickNs{ 0 };
+        std::uint64_t                                   g_statPushes = 0;
+        double                                          g_tickSumUs = 0.0;  // time spent in Tick, for the debug stats
+        double                                          g_tickWorstUs = 0.0;
+        std::uint32_t                                   g_tickCount = 0;
+
+        using UpdateFn = void (*)(RE::PlayerCharacter*, float);
+        using FreeCamUpdateFn = void (*)(RE::FreeCameraState*, RE::BSTSmartPointer<RE::TESCameraState>&);
+        UpdateFn        g_origUpdate = nullptr;
+        FreeCamUpdateFn g_origFreeCamUpdate = nullptr;
+
+        std::int64_t NowNs()
+        {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+        void SetLastPushText(std::string a_text)
+        {
+            std::lock_guard lock(g_lastPushLock);
+            g_lastPushText = std::move(a_text);
+        }
+
+        std::string Lower(const char* a_text)
+        {
+            std::string out = a_text ? a_text : "";
+            std::ranges::transform(out, out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return out;
+        }
+
+        bool HasAny(const std::string& a_text, const std::vector<std::string>& a_list)
+        {
+            return std::ranges::any_of(a_list, [&](const std::string& s) { return !s.empty() && a_text.find(s) != std::string::npos; });
+        }
+
+        void ReleasePlant(Plant& a_plant)
+        {
+            for (auto& p : a_plant.pieces) {
+                if (p.active && g_activePieces > 0) {
+                    --g_activePieces;
+                }
+                Pieces::ReleaseClones(p.clones, a_plant.model);
+                p.active = false;
+            }
+            Pieces::RestoreAll(a_plant.shapes);
+            a_plant.activeTop = 0;
+        }
+
+        std::vector<ActorInfo> CollectActors(RE::PlayerCharacter* a_player)
+        {
+            const auto&            s = GetSettings();
+            const float            scanRadius = s.scanRadius.load(std::memory_order_relaxed);
+            const float            actorRadiusCfg = s.actorRadius.load(std::memory_order_relaxed);
+            const auto             maxNpcs = static_cast<std::size_t>(std::max(0, s.maxNpcs.load(std::memory_order_relaxed)));
+            std::vector<ActorInfo> out;
+            const Vec              ppos = a_player->GetPosition();
+
+            auto add = [&](RE::Actor* a) {
+                const Vec feet = a->GetPosition();
+                float     scale = a->GetScale();
+                if (!(scale > 0.01f)) {
+                    scale = 1.0f;
+                }
+                // Bounds x scale, not Actor::GetHeight(): that one is cached in the high process and misses setscale.
+                const auto bmin = a->GetBoundMin();
+                const auto bmax = a->GetBoundMax();
+                float      height = (bmax.z - bmin.z) * scale;
+                if (!(height > 10.0f) || height > 5000.0f) {
+                    height = 128.0f * scale;
+                }
+                const float dx = bmax.x - bmin.x;
+                const float dy = bmax.y - bmin.y;
+                const float width = (dx > 10.0f && dy > 10.0f ? std::min(dx, dy) : std::max(dx, dy)) * scale;
+                ActorInfo   info;
+                info.radius = std::clamp(std::max(actorRadiusCfg * scale, 0.35f * width), 5.0f, 120.0f);
+                info.a0 = feet + Vec(0.0f, 0.0f, info.radius);
+                info.a1 = feet + Vec(0.0f, 0.0f, std::max(height - info.radius, info.radius + 1.0f));
+                out.push_back(info);
+            };
+
+            if (a_player->Is3DLoaded()) {
+                add(a_player);
+            }
+            if (s.npcs.load(std::memory_order_relaxed) && maxNpcs > 0) {
+                if (auto* lists = RE::ProcessLists::GetSingleton()) {
+                    std::vector<std::pair<float, RE::Actor*>> nearby;
+                    lists->ForEachHighActor([&](RE::Actor* a) {
+                        if (a && a != a_player && a->Is3DLoaded() && !a->IsDead()) {
+                            const float d = HorizDist(a->GetPosition(), ppos);
+                            if (d < scanRadius) {
+                                nearby.emplace_back(d, a);
+                            }
+                        }
+                        return RE::BSContainer::ForEachResult::kContinue;
+                    });
+                    if (nearby.size() > maxNpcs) {
+                        std::ranges::nth_element(nearby, nearby.begin() + static_cast<std::ptrdiff_t>(maxNpcs),
+                            [](const auto& l, const auto& r) { return l.first < r.first; });
+                        nearby.resize(maxNpcs);
+                    }
+                    for (const auto& [d, a] : nearby) {
+                        add(a);
+                    }
+                }
+            }
+            return out;
+        }
+
+        bool NearAnyActor(const RE::NiBound& a_bound, const std::vector<ActorInfo>& a_actors, float a_margin)
+        {
+            return std::ranges::any_of(a_actors, [&](const ActorInfo& a) {
+                return HorizDist(a_bound.center, a.a0) < a_bound.radius + a.radius + a_margin && a.a0.z - a.radius < a_bound.center.z + a_bound.radius + a_margin &&
+                       a.a1.z + a.radius > a_bound.center.z - a_bound.radius - a_margin;
+            });
+        }
+
+        bool CategoryEnabled(Category a_cat)
+        {
+            const auto& s = GetSettings();
+            switch (a_cat) {
+            case Category::kTree:
+                return s.trees.load(std::memory_order_relaxed);
+            case Category::kPlant:
+                return s.plants.load(std::memory_order_relaxed);
+            default:
+                return s.statics.load(std::memory_order_relaxed);
+            }
+        }
+
+        void Rescan(RE::PlayerCharacter* a_player, const std::vector<ActorInfo>& a_actors)
+        {
+            const auto& s = GetSettings();
+            const bool  debug = s.debug.load(std::memory_order_relaxed);
+            auto*       tes = RE::TES::GetSingleton();
+            if (!tes) {
+                return;
+            }
+            if (g_skip.size() > 8192) {
+                g_skip.clear();
+            }
+            std::vector<RE::TESObjectREFR*> found;
+            tes->ForEachReferenceInRange(a_player, s.scanRadius.load(std::memory_order_relaxed), [&](RE::TESObjectREFR* a_ref) {
+                if (a_ref && !a_ref->IsDisabled() && !a_ref->IsDeleted()) {
+                    if (const auto* base = a_ref->GetBaseObject()) {
+                        const auto ft = base->GetFormType();
+                        if (ft == RE::FormType::Tree || ft == RE::FormType::Flora || ft == RE::FormType::Static) {
+                            found.push_back(a_ref);
+                        }
+                    }
+                }
+                return RE::BSContainer::ForEachResult::kContinue;
+            });
+
+            // Reading a new model copies its vertices: spread a crowd of new models over several scans.
+            const auto scanStart = std::chrono::steady_clock::now();
+            for (auto* ref : found) {
+                if (std::chrono::steady_clock::now() - scanStart > std::chrono::microseconds(1500)) {
+                    break;
+                }
+                auto*      root = ref->Get3D();
+                const auto formID = ref->GetFormID();
+                if (!root || g_plants.contains(formID) || !NearAnyActor(root->worldBound, a_actors, 150.0f)) {
+                    continue;
+                }
+                if (const auto it = g_skip.find(formID); it != g_skip.end() && it->second == root) {
+                    continue;
+                }
+                auto*       base = ref->GetBaseObject();
+                auto*       modelForm = base ? base->As<RE::TESModel>() : nullptr;
+                const char* modelPath = modelForm ? modelForm->GetModel() : nullptr;
+                if (!modelPath || !*modelPath) {
+                    g_skip[formID] = root;
+                    continue;
+                }
+                const auto path = Lower(modelPath);
+                const bool isTree = netimmerse_cast<RE::BSTreeNode*>(root) != nullptr;
+                const bool isLeaf = isTree || netimmerse_cast<RE::BSLeafAnimNode*>(root) != nullptr;
+                const auto formType = base->GetFormType();
+                const auto category = isTree ? Category::kTree : ((isLeaf || formType != RE::FormType::Static) ? Category::kPlant : Category::kStatic);
+                const bool wanted = isLeaf || (!HasAny(path, s.exclude) && (formType != RE::FormType::Static || HasAny(path, s.include)));
+                if (!wanted) {
+                    g_skip[formID] = root;
+                    continue;
+                }
+                if (!CategoryEnabled(category)) {
+                    continue;
+                }
+                std::vector<RE::BSTriShape*> shapes;
+                RE::NiSwitchNode*            switchNode = nullptr;
+                Pieces::CollectShapes(root, shapes, switchNode);
+                auto model = Pieces::FindModel(root, shapes, path, category != Category::kStatic);
+                if (!model || model->state.load(std::memory_order_acquire) == Pieces::Model::State::kEmpty) {
+                    g_skip[formID] = root;
+                    continue;
+                }
+                if (model->state.load(std::memory_order_acquire) != Pieces::Model::State::kReady || model->shapes.size() != shapes.size()) {
+                    continue;  // still being analysed: next scan
+                }
+
+                Plant plant;
+                plant.ref = ref->GetHandle();
+                plant.formID = formID;
+                plant.root.reset(root);
+                plant.switchNode.reset(switchNode);
+                plant.switchIndex = switchNode ? switchNode->index : -1;
+                plant.model = std::move(model);
+                plant.category = category;
+                plant.shapes.resize(shapes.size());
+                for (std::size_t i = 0; i < shapes.size(); ++i) {
+                    plant.shapes[i].geom.reset(shapes[i]);
+                    plant.shapes[i].parent.reset(shapes[i]->parent);
+                }
+                plant.pieces.resize(plant.model->result.pieces.size());
+                plant.activeMask.assign(plant.pieces.size(), 0);
+                if (debug) {
+                    SKSE::log::info("track {:08X} {} ({}, {} pieces)", formID, plant.model->path,
+                        category == Category::kTree ? "tree" : (category == Category::kPlant ? "plant" : "static"), plant.pieces.size());
+                }
+                g_plants.emplace(formID, std::move(plant));
+            }
+
+            for (auto it = g_plants.begin(); it != g_plants.end();) {
+                auto&      plant = it->second;
+                const auto ref = plant.ref.get();
+                const bool gone = !ref || ref->Get3D() != plant.root.get();
+                const bool lodChanged = plant.switchNode && plant.switchNode->index != plant.switchIndex;
+                const bool off = !CategoryEnabled(plant.category);
+                const bool farAway = plant.activeTop == 0 && !NearAnyActor(plant.root->worldBound, a_actors, 400.0f);
+                if (gone || lodChanged || off || farAway) {
+                    ReleasePlant(plant);
+                    if (debug && (gone || lodChanged || off)) {
+                        SKSE::log::info("untrack {:08X} {} ({})", plant.formID, plant.model->path,
+                            gone ? "3D gone" : (lodChanged ? "detail level changed" : "category off"));
+                    }
+                    it = g_plants.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+
+        struct KindParams
+        {
+            float frequency;     // Hz for a piece about 90 units long
+            float maxAngle;      // degrees
+            float damping;       // damping ratio while swinging back
+            float yield{ 1.0f };  // how much of a push it gives way to
+        };
+
+        KindParams ParamsOf(const Analysis::Piece& a_piece)
+        {
+            if (a_piece.kind != Analysis::Kind::kWood && a_piece.axis.z < -0.7f) {
+                return { 0.95f, 50.0f, 0.6f };  // hangs down (moss, vines): a slow pendulum that sways for a while
+            }
+            switch (a_piece.kind) {
+            case Analysis::Kind::kWood:
+                {
+                    // A branch as thick as a thumb bends out of the way, one as thick as an arm barely gives: how far
+                    // wood bends under the same push falls with the fourth power of its radius. Half of that is used.
+                    KindParams p{ 1.9f, 22.0f, 0.85f };
+                    if (a_piece.thickness > 0.0f) {
+                        const float slim = kWoodRadius / a_piece.thickness;
+                        const float flex = std::clamp(slim * slim, 0.15f, 1.4f);
+                        p.maxAngle *= flex;
+                        p.yield = std::min(flex, 1.0f);
+                        p.frequency *= std::clamp(std::sqrt(1.0f / slim), 0.8f, 1.7f);
+                    }
+                    return p;
+                }
+            case Analysis::Kind::kStiff:
+                return { 3.0f, 30.0f, 1.15f };
+            default:
+                return { 2.4f, 55.0f, 1.0f };
+            }
+        }
+
+        // Where a hanging piece leaves what it hangs out of (a cave ceiling, a ledge): the world height of the first
+        // solid thing on the way from its free end up to its root. Main thread.
+        bool CeilingHeight(const Plant& a_plant, const Vec& a_from, const Vec& a_to, float& a_height)
+        {
+            const auto ref = a_plant.ref.get();
+            auto*      cell = ref ? ref->GetParentCell() : nullptr;
+            auto*      world = cell ? cell->GetbhkWorld() : nullptr;
+            if (!world) {
+                return false;
+            }
+            const float havok = RE::bhkWorld::GetWorldScale();
+            Vec         from = a_from;
+            for (int tries = 0; tries < 3; ++tries) {
+                const Vec   span = a_to - from;
+                const float length = Len(span);
+                if (length < 6.0f) {
+                    return false;
+                }
+                RE::bhkPickData pick;
+                pick.rayInput.from = RE::hkVector4(from.x * havok, from.y * havok, from.z * havok, 0.0f);
+                pick.rayInput.to = RE::hkVector4(a_to.x * havok, a_to.y * havok, a_to.z * havok, 0.0f);
+                pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
+                {
+                    RE::BSReadLockGuard lock(world->worldLock);
+                    world->PickObject(pick);
+                }
+                if (!pick.rayOutput.HasHit()) {
+                    return false;
+                }
+                const Vec   hit = from + span * std::clamp(pick.rayOutput.hitFraction, 0.0f, 1.0f);
+                const auto* body = pick.rayOutput.rootCollidable;
+                const auto  layer = body->GetCollisionLayer();
+                const bool  solid = layer == RE::COL_LAYER::kStatic || layer == RE::COL_LAYER::kAnimStatic || layer == RE::COL_LAYER::kTerrain ||
+                                    layer == RE::COL_LAYER::kGround || layer == RE::COL_LAYER::kTrees || layer == RE::COL_LAYER::kTransparent;
+                // the plant's own collision does not count, nor does clutter or a body in the way: look past it
+                if (solid && RE::TESHavokUtilities::FindCollidableRef(*body) != ref.get()) {
+                    a_height = hit.z;
+                    return true;
+                }
+                from = hit + span * (3.0f / length);
+            }
+            return false;
+        }
+
+        // Sets where each piece of a family turns. A piece that hangs out of a ceiling turns where it comes out;
+        // segments of a strand that lie wholly inside the ceiling do not turn at all.
+        void PlacePivots(Plant& a_plant, std::uint32_t a_top)
+        {
+            auto&                  model = *a_plant.model;
+            const auto&            defs = model.result.pieces;
+            const RE::NiTransform& rw = a_plant.root->world;
+            const float            scale = std::max(rw.scale, 0.01f);
+            for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                if (model.topOf[i] == a_top) {
+                    a_plant.pieces[i].pivot = V(defs[i].pivot);
+                    a_plant.pieces[i].locked = false;
+                }
+            }
+            // Only for a model that hangs as a whole (ceiling vines, hanging moss). A piece on a tree or a cliff sits on
+            // its own model: where it comes out of that is known from the mesh (Analysis, step 7b).
+            const auto& top = defs[a_top];
+            const Vec   topAxis = rw.rotate * V(top.axis);
+            if (!model.result.hanging || topAxis.z > -0.5f || top.reach < 12.0f) {
+                return;  // does not hang
+            }
+            const Vec root = rw * V(top.pivot);
+            const Vec end = rw * (V(top.pivot) + V(top.axis) * top.reach);
+            float     height = 0.0f;
+            if (!CeilingHeight(a_plant, end, root, height) || height > root.z - 2.0f) {
+                return;
+            }
+            // most of it inside something: a strand through a floor or a table, not one out of a ceiling
+            if ((root.z - height) > 0.7f * (root.z - end.z)) {
+                return;
+            }
+            for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                if (model.topOf[i] != a_top) {
+                    continue;
+                }
+                const auto& def = defs[i];
+                auto&       st = a_plant.pieces[i];
+                const Vec   axis = rw.rotate * V(def.axis);
+                const Vec   pivot = rw * V(def.pivot);
+                if (axis.z > -0.3f || pivot.z <= height + 1.0f) {
+                    continue;
+                }
+                const float shift = (pivot.z - height) / -axis.z / scale;  // model units, along its axis
+                if (shift > 0.85f * std::max(def.length, 1.0f)) {
+                    st.locked = true;
+                } else {
+                    st.pivot = V(def.pivot) + V(def.axis) * shift;
+                }
+            }
+            if (GetSettings().debug.load(std::memory_order_relaxed)) {
+                std::uint32_t locked = 0;
+                for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                    locked += model.topOf[i] == a_top && a_plant.pieces[i].locked ? 1 : 0;
+                }
+                SKSE::log::info("ceiling {:08X} {}: piece {} comes out {:.0f} below its root ({} of its segments inside)", a_plant.formID, model.path,
+                    a_top, root.z - height, locked);
+            }
+        }
+
+        void SetActive(Plant& a_plant, std::uint32_t a_top, bool a_active)
+        {
+            auto&       model = *a_plant.model;
+            const auto& pieces = model.result.pieces;
+            auto        family = [&](std::uint32_t i) { return model.topOf[i] == a_top; };
+            if (a_active) {
+                for (std::uint32_t i = 0; i < pieces.size(); ++i) {
+                    if (family(i)) {
+                        a_plant.activeMask[i] = 1;
+                    }
+                }
+                Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
+                bool failed = false;
+                for (std::uint32_t i = 0; i < pieces.size(); ++i) {
+                    if (!family(i)) {
+                        continue;
+                    }
+                    auto& st = a_plant.pieces[i];
+                    st = PieceState{};
+                    if (Pieces::MakeClones(model, a_plant.shapes, i, st.clones)) {
+                        st.active = true;
+                        ++g_activePieces;
+                    } else {
+                        a_plant.activeMask[i] = 0;
+                        failed = true;
+                        if (GetSettings().debug.load(std::memory_order_relaxed)) {
+                            SKSE::log::warn("{:08X} {}: piece {} could not be drawn on its own", a_plant.formID, model.path, i);
+                        }
+                    }
+                }
+                if (failed) {
+                    Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
+                }
+                if (a_plant.pieces[a_top].active) {
+                    ++a_plant.activeTop;
+                    PlacePivots(a_plant, a_top);
+                } else {
+                    a_plant.pieces[a_top].blocked = true;
+                    // without the piece itself its children have nothing to sit on
+                    for (std::uint32_t i = 0; i < pieces.size(); ++i) {
+                        if (family(i) && a_plant.pieces[i].active) {
+                            Pieces::ReleaseClones(a_plant.pieces[i].clones, a_plant.model);
+                            a_plant.pieces[i].active = false;
+                            a_plant.activeMask[i] = 0;
+                            --g_activePieces;
+                        }
+                    }
+                    Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
+                }
+            } else {
+                for (std::uint32_t i = 0; i < pieces.size(); ++i) {
+                    if (family(i) && a_plant.pieces[i].active) {
+                        Pieces::ReleaseClones(a_plant.pieces[i].clones, a_plant.model);
+                        a_plant.pieces[i].active = false;
+                        a_plant.activeMask[i] = 0;
+                        if (g_activePieces > 0) {
+                            --g_activePieces;
+                        }
+                    }
+                }
+                if (a_plant.activeTop > 0) {
+                    --a_plant.activeTop;
+                }
+                Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
+            }
+        }
+
+        void SimulatePlant(Plant& a_plant, float a_dt, const std::vector<ActorInfo>& a_actors, const Vec& a_playerPos)
+        {
+            const auto& s = GetSettings();
+            const float strength = s.strength.load(std::memory_order_relaxed);
+            const float stiffness = s.stiffness.load(std::memory_order_relaxed);
+            const float releaseDamping = s.releaseDamping.load(std::memory_order_relaxed);
+            const float debugBend = s.debugBend.load(std::memory_order_relaxed);
+            const bool  debug = s.debug.load(std::memory_order_relaxed);
+            const auto  maxPieces = static_cast<std::uint32_t>(std::max(0, s.maxPieces.load(std::memory_order_relaxed)));
+
+            auto&                  model = *a_plant.model;
+            const auto&            defs = model.result.pieces;
+            const RE::NiTransform& rw = a_plant.root->world;
+            const float            scale = std::max(rw.scale, 0.01f);
+            const RE::NiTransform  inv = Pieces::Inverse(rw);
+            const Vec              worldCentre = rw * model.boundCenter;
+            const float            worldRadius = model.boundRadius * scale;
+            const float            skin = (kSkin + std::max(0.0f, strength - 1.0f) * kExtraReach) / scale;  // model units
+            // Two kinds of piece get their own share of the bend amount: the stalks of a small plant, and what hangs
+            // or comes out of rock (vines, roots, moss). On trees and bushes a drooping bough is a bough like the others.
+            const float smallMul = 1.0f + (s.smallStrength.load(std::memory_order_relaxed) - 1.0f) * model.smallPlant;
+            const float hangMul = s.hangStrength.load(std::memory_order_relaxed);
+            auto        strengthOf = [&](const Analysis::Piece& a_def) {
+                const bool hangs = model.result.hanging ||
+                                   (!model.grown && (a_def.hinged || a_def.chain || (a_def.kind != Analysis::Kind::kWood && a_def.axis.z < -0.7f)));
+                return strength * (hangs ? hangMul : smallMul);
+            };
+
+            Capsule       caps[16];
+            std::uint32_t capCount = 0;
+            for (const auto& a : a_actors) {
+                const Vec c = ClosestOnSegment(a.a0, a.a1, worldCentre);
+                if (Len(c - worldCentre) > worldRadius + a.radius + skin * scale + 30.0f || capCount >= std::size(caps)) {
+                    continue;
+                }
+                caps[capCount++] = { inv * a.a0, inv * a.a1, a.radius / scale };
+            }
+            const bool forced = debugBend != 0.0f && HorizDist(worldCentre, a_playerPos) < kDebugRange + worldRadius;
+            if (capCount == 0 && a_plant.activeTop == 0 && !forced) {
+                return;
+            }
+            a_plant.logCooldown = std::max(0.0f, a_plant.logCooldown - a_dt);
+
+            // wake the pieces an actor has reached
+            for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                if (defs[i].parent >= 0 || a_plant.pieces[i].active || a_plant.pieces[i].blocked) {
+                    continue;
+                }
+                bool want = forced;
+                for (std::uint32_t c = 0; c < capCount && !want; ++c) {
+                    const Vec centre = V(defs[i].treeBoundCenter);
+                    want = Len(ClosestOnSegment(caps[c].a0, caps[c].a1, centre) - centre) <
+                           defs[i].treeBoundRadius + caps[c].radius + skin + (defs[i].thickness > 0.0f ? kLimbReach / scale : 0.0f);
+                }
+                if (want && g_activePieces < maxPieces) {
+                    SetActive(a_plant, i, true);
+                }
+            }
+            if (a_plant.activeTop == 0) {
+                return;
+            }
+
+            // where every awake piece stands now
+            for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                auto& st = a_plant.pieces[i];
+                if (!st.active) {
+                    continue;
+                }
+                st.motion = PieceMotion(defs[i], st.theta, st.pivot);
+                st.tilt = st.theta;
+                if (defs[i].parent >= 0) {
+                    st.motion = Pieces::Compose(a_plant.pieces[defs[i].parent].motion, st.motion);
+                    st.tilt += a_plant.pieces[defs[i].parent].tilt;
+                }
+                st.push = Vec();
+                st.pushWeight = 0.0f;
+                st.contact = false;
+            }
+
+            // contacts: every touching point asks for the turn that would free it
+            float deepest = 0.0f;
+            for (std::uint32_t i = 0; i < defs.size() && capCount > 0; ++i) {
+                auto& st = a_plant.pieces[i];
+                if (!st.active) {
+                    continue;
+                }
+                if (st.locked) {
+                    continue;
+                }
+                const auto& def = defs[i];
+                auto*       parentState = def.parent >= 0 ? &a_plant.pieces[def.parent] : nullptr;
+                const Vec   pivot = parentState ? Xf(parentState->motion, st.pivot) : st.pivot;
+                const Vec   axis = parentState ? parentState->motion.a * V(def.axis) : V(def.axis);
+                const float soft = std::max(0.25f * def.length, 6.0f);
+                // what it sits on feels the push too: a bough half of what its leaf cluster gets, the segments of a
+                // strand all of it. A strand shares one push between its segments, or they would all answer it in full.
+                struct Up
+                {
+                    PieceState* st;
+                    Vec         pivot, axis;
+                    float       soft, weight;
+                    bool        shear;
+                };
+                Up    ups[kMaxUp];
+                int   upCount = 0;
+                int   links = 1;
+                float weight = 1.0f;
+                for (auto child = static_cast<std::int32_t>(i), a = def.parent; a >= 0 && upCount < kMaxUp; child = a, a = defs[a].parent) {
+                    weight *= defs[child].chain ? 1.0f : kParentShare;
+                    if (weight < 0.1f) {
+                        break;
+                    }
+                    auto& as = a_plant.pieces[a];
+                    if (!as.active || as.locked) {
+                        continue;
+                    }
+                    const auto* above = defs[a].parent >= 0 ? &a_plant.pieces[defs[a].parent] : nullptr;
+                    ups[upCount++] = { &as, above ? Xf(above->motion, as.pivot) : as.pivot, above ? above->motion.a * V(defs[a].axis) : V(defs[a].axis),
+                        std::max(0.25f * defs[a].length, 6.0f), weight, defs[a].shear };
+                    links += defs[child].chain ? 1 : 0;
+                }
+                const float gain = links > 1 ? 1.6f / (static_cast<float>(links) + 0.6f) : 1.0f;
+                const float sampleRadius = std::min(def.sampleRadius, 14.0f) * 0.6f;
+                float       limbReach = 0.0f;
+                if (def.thickness > 0.0f) {
+                    const float slim = kWoodRadius / def.thickness;
+                    limbReach = kLimbReach * std::clamp(slim * slim, 0.15f, 1.0f) / scale;
+                }
+                for (const auto& sample : def.samples) {
+                    const Vec x = Xf(st.motion, V(sample));
+                    for (std::uint32_t c = 0; c < capCount; ++c) {
+                        const Vec   onAxis = ClosestOnSegment(caps[c].a0, caps[c].a1, x);
+                        Vec         d = x - onAxis;
+                        float       dist = Len(d);
+                        const float reach = caps[c].radius + sampleRadius + skin + limbReach;
+                        if (dist >= reach) {
+                            continue;
+                        }
+                        if (dist < 1e-3f) {
+                            d = Cross(axis, caps[c].a1 - caps[c].a0);
+                            dist = Len(d);
+                            if (dist < 1e-3f) {
+                                continue;
+                            }
+                            d = d * (1e-3f / dist);
+                            dist = 1e-3f;
+                        }
+                        const float pen = reach - dist;
+                        const Vec   move = d * (pen / dist);
+                        deepest = std::max(deepest, pen);
+                        const Vec lever = def.shear ? axis * Dot(x - pivot, axis) : x - pivot;
+                        st.push += Cross(lever, move) * (gain * pen / (Dot(lever, lever) + soft * soft));
+                        st.pushWeight += pen;
+                        st.contact = true;
+                        for (int u = 0; u < upCount; ++u) {
+                            const auto& up = ups[u];
+                            const Vec   pl = up.shear ? up.axis * Dot(x - up.pivot, up.axis) : x - up.pivot;
+                            up.st->push += Cross(pl, move) * (gain * up.weight * pen / (Dot(pl, pl) + up.soft * up.soft));
+                            up.st->pushWeight += up.weight * pen;
+                            up.st->contact = true;
+                        }
+                    }
+                }
+            }
+
+            // springs
+            const int   steps = std::clamp(static_cast<int>(std::ceil(a_dt * 120.0f)), 1, 8);
+            const float h = a_dt / static_cast<float>(steps);
+            for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                auto& st = a_plant.pieces[i];
+                if (!st.active) {
+                    continue;
+                }
+                if (st.locked) {
+                    continue;
+                }
+                const auto& def = defs[i];
+                const auto  kp = ParamsOf(def);
+                const Vec   axis = V(def.axis);
+                auto*       parentState = def.parent >= 0 ? &a_plant.pieces[def.parent] : nullptr;
+                // a segment of a strand swings like everything that hangs below its joint
+                const float w0 = kTwoPi * kp.frequency * stiffness * (def.parent >= 0 ? 1.25f : 1.0f) *
+                                 std::clamp(std::sqrt(90.0f / std::max({ def.length, def.reach, 20.0f })), 0.5f, 1.6f);
+                const float mine = strengthOf(def);
+                const float maxAngle = std::min((def.chain ? std::min(kp.maxAngle, kChainAngle) : kp.maxAngle) * mine, 80.0f) * kDegToRad;
+                // the strand above it tilted: it falls back towards plumb
+                const Vec rest = def.chain && parentState ? parentState->tilt * -kPlumb : Vec();
+
+                Vec  target = st.theta;
+                bool contact = st.contact && st.pushWeight > 0.0f;
+                if (contact) {
+                    Vec want = st.push * (std::min(mine, 1.0f) * kp.yield / st.pushWeight);
+                    if (parentState && !defs[def.parent].shear) {
+                        want = parentState->motion.a.Transpose() * want;  // into the frame it turns in
+                    }
+                    want -= axis * (Dot(want, axis) * (def.shear ? 1.0f : 0.65f));  // little twist
+                    target = st.theta + want;
+                }
+                if (forced && (def.parent < 0 || (def.chain && parentState->locked))) {
+                    Vec side = Cross(axis, Vec(0.0f, 0.0f, 1.0f));
+                    if (Len(side) < 0.2f) {
+                        side = Vec(1.0f, 0.0f, 0.0f);
+                    }
+                    side = side / Len(side);
+                    target = side * (debugBend * kDegToRad * std::sin(g_time * 2.0f));
+                    contact = true;
+                }
+                if (parentState) {
+                    st.omega -= parentState->deltaOmega * 0.6f;  // follow-through: the cluster lags its bough
+                }
+                const Vec   before = st.omega;
+                const float wc = std::min(std::max(w0 * std::sqrt(kContactGain), kTwoPi * kContactHz), 1.5f / h);
+                const float w = contact ? std::sqrt(w0 * w0 + wc * wc) : w0;
+                const float z = contact ? 0.9f : releaseDamping * kp.damping;
+                const float drag = 1.0f / (1.0f + 2.0f * z * w * h);  // damping taken implicitly: stable at any frame rate
+                for (int k = 0; k < steps; ++k) {
+                    Vec acc = (st.theta - rest) * -(w0 * w0);
+                    if (contact) {
+                        acc += (target - st.theta) * (wc * wc);
+                    }
+                    st.omega = (st.omega + acc * h) * drag;
+                    st.theta += st.omega * h;
+                }
+                if (def.shear) {
+                    st.theta -= axis * Dot(st.theta, axis);
+                }
+                if (const float len = Len(st.theta); len > maxAngle && len > 1e-6f) {
+                    const Vec dir = st.theta / len;
+                    st.theta = dir * maxAngle;
+                    st.omega -= dir * std::max(0.0f, Dot(st.omega, dir));
+                }
+                st.deltaOmega = st.omega - before;
+                st.contact = contact;
+            }
+
+            // write the result and hand resting pieces back
+            for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                auto& st = a_plant.pieces[i];
+                if (!st.active) {
+                    continue;
+                }
+                st.motion = PieceMotion(defs[i], st.theta, st.pivot);
+                if (defs[i].parent >= 0) {
+                    st.motion = Pieces::Compose(a_plant.pieces[defs[i].parent].motion, st.motion);
+                }
+                const Affine world = Pieces::ToWorld(st.motion, rw);
+                for (auto& clone : st.clones) {
+                    Pieces::MoveClone(clone, a_plant.shapes[clone.shape], world);
+                }
+            }
+            for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                if (defs[i].parent >= 0 || !a_plant.pieces[i].active) {
+                    continue;
+                }
+                bool  quiet = true;
+                bool  touched = false;
+                float peak = 0.0f;
+                for (std::uint32_t k = 0; k < defs.size(); ++k) {
+                    if (model.topOf[k] != i || !a_plant.pieces[k].active) {
+                        continue;
+                    }
+                    const auto& st = a_plant.pieces[k];
+                    quiet = quiet && !st.contact && Len(st.theta) < 0.004f && Len(st.omega) < 0.03f;
+                    touched = touched || st.contact;
+                    peak = std::max(peak, Len(st.theta));
+                }
+                auto& top = a_plant.pieces[i];
+                top.restTime = quiet ? top.restTime + a_dt : 0.0f;
+                if (touched && !forced && a_plant.logCooldown <= 0.0f) {
+                    a_plant.logCooldown = 1.0f;
+                    ++g_statPushes;
+                    char text[200];
+                    std::snprintf(text, sizeof(text), "%08X %s: piece %u turned %.0f deg", a_plant.formID, model.path.c_str(), i, peak / kDegToRad);
+                    SetLastPushText(text);
+                    if (debug) {
+                        SKSE::log::info("push {} ({} piece, {:.0f} long, {:.1f} deep)", text,
+                            defs[i].kind == Analysis::Kind::kWood ? "wood" : (defs[i].kind == Analysis::Kind::kStiff ? "stiff" : "leaf"),
+                            defs[i].length, deepest);
+                    }
+                }
+                if (top.restTime > kRestSeconds && !forced) {
+                    SetActive(a_plant, i, false);
+                }
+            }
+        }
+
+        void Tick(RE::PlayerCharacter* a_player, float a_delta, bool a_fromFreeCam)
+        {
+            const auto  tickStart = std::chrono::steady_clock::now();
+            const auto& s = GetSettings();
+            const bool  debug = s.debug.load(std::memory_order_relaxed);
+            g_lastAnyTickNs.store(NowNs(), std::memory_order_relaxed);
+            g_status.freeCamTick.store(a_fromFreeCam, std::memory_order_relaxed);
+
+            const float dt = std::clamp(a_delta, 0.0f, 0.1f);
+            g_time += dt;
+            const auto actors = CollectActors(a_player);
+            g_rescanTimer -= dt;
+            if (g_rescanTimer <= 0.0f) {
+                g_rescanTimer = kRescanInterval;
+                Rescan(a_player, actors);
+            }
+            const Vec     playerPos = a_player->GetPosition();
+            std::uint32_t trees = 0, plants = 0, statics = 0;
+            for (auto it = g_plants.begin(); it != g_plants.end();) {
+                auto&      plant = it->second;
+                const auto ref = plant.ref.get();
+                if (!ref || ref->Get3D() != plant.root.get() || (plant.switchNode && plant.switchNode->index != plant.switchIndex)) {
+                    ReleasePlant(plant);
+                    it = g_plants.erase(it);
+                    continue;
+                }
+                (plant.category == Category::kTree ? trees : (plant.category == Category::kPlant ? plants : statics)) += 1;
+                if (dt > 0.0f) {
+                    SimulatePlant(plant, dt, actors, playerPos);
+                }
+                ++it;
+            }
+            Pieces::EndFrame();
+
+            g_status.actors.store(static_cast<std::uint32_t>(actors.size()), std::memory_order_relaxed);
+            g_status.trees.store(trees, std::memory_order_relaxed);
+            g_status.plants.store(plants, std::memory_order_relaxed);
+            g_status.statics.store(statics, std::memory_order_relaxed);
+            g_status.activePieces.store(g_activePieces, std::memory_order_relaxed);
+            g_status.clones.store(Pieces::LiveClones(), std::memory_order_relaxed);
+            g_status.models.store(Pieces::ModelCount(), std::memory_order_relaxed);
+            g_status.pendingModels.store(Pieces::PendingModels(), std::memory_order_relaxed);
+
+            if (debug) {
+                static float reloadTimer = 0.0f;
+                reloadTimer += dt;
+                if (reloadTimer >= 1.0f) {
+                    reloadTimer = 0.0f;
+                    ReloadDebugKeys();
+                }
+                g_statTimer += dt;
+                if (g_statTimer >= kStatInterval) {
+                    g_statTimer = 0.0f;
+                    if (trees || plants || statics) {
+                        SKSE::log::info("stats 5s: actors={} tracked={}/{}/{} (tree/plant/static) models={} (+{} waiting) awake pieces={} draws={} (+{} parked) pushes={} tick={:.0f}/{:.0f} us (mean/worst) freeCam={}",
+                            actors.size(), trees, plants, statics, Pieces::ModelCount(), Pieces::PendingModels(), g_activePieces, Pieces::LiveClones(),
+                            Pieces::ParkedClones(), g_statPushes, g_tickCount ? g_tickSumUs / static_cast<double>(g_tickCount) : 0.0, g_tickWorstUs,
+                            a_fromFreeCam ? 1 : 0);
+                    }
+                    g_statPushes = 0;
+                    g_tickSumUs = 0.0;
+                    g_tickWorstUs = 0.0;
+                    g_tickCount = 0;
+                }
+                const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tickStart).count();
+                g_tickSumUs += us;
+                g_tickWorstUs = std::max(g_tickWorstUs, us);
+                ++g_tickCount;
+            }
+        }
+
+        void PlayerUpdateHook(RE::PlayerCharacter* a_this, float a_delta)
+        {
+            g_origUpdate(a_this, a_delta);
+            if (!a_this) {
+                return;
+            }
+            g_lastPlayerTickNs.store(NowNs(), std::memory_order_relaxed);
+            if (GetSettings().enabled.load(std::memory_order_relaxed)) {
+                Tick(a_this, a_delta, false);
+            } else if (!g_plants.empty()) {
+                Reset();
+            }
+        }
+
+        // PlayerCharacter::Update does not run in the free camera (tfc); tick from there instead.
+        void FreeCameraUpdateHook(RE::FreeCameraState* a_this, RE::BSTSmartPointer<RE::TESCameraState>& a_nextState)
+        {
+            g_origFreeCamUpdate(a_this, a_nextState);
+            if (!GetSettings().enabled.load(std::memory_order_relaxed)) {
+                return;
+            }
+            const auto now = NowNs();
+            const auto lastPlayer = g_lastPlayerTickNs.load(std::memory_order_relaxed);
+            if (lastPlayer != 0 && now - lastPlayer < 30'000'000) {
+                return;
+            }
+            auto* ui = RE::UI::GetSingleton();
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (!player || !ui || ui->GameIsPaused()) {
+                return;
+            }
+            const auto  lastAny = g_lastAnyTickNs.load(std::memory_order_relaxed);
+            const float dt = lastAny > 0 ? std::clamp(static_cast<float>(now - lastAny) * 1e-9f, 1.0f / 240.0f, 0.1f) : (1.0f / 60.0f);
+            Tick(player, dt, true);
+        }
+    }
+
+    Status& GetStatus() { return g_status; }
+
+    std::string GetLastPushText()
+    {
+        std::lock_guard lock(g_lastPushLock);
+        return g_lastPushText;
+    }
+
+    void Install()
+    {
+        REL::Relocation<std::uintptr_t> playerVtbl{ RE::VTABLE_PlayerCharacter[0] };
+        g_origUpdate = reinterpret_cast<UpdateFn>(playerVtbl.write_vfunc(0xAD, &PlayerUpdateHook));
+
+        REL::Relocation<std::uintptr_t> freeCamVtbl{ RE::VTABLE_FreeCameraState[0] };
+        g_origFreeCamUpdate = reinterpret_cast<FreeCamUpdateFn>(freeCamVtbl.write_vfunc(0x03, &FreeCameraUpdateHook));
+
+        g_status.hooked.store(true, std::memory_order_relaxed);
+        SKSE::log::info("Hooks installed: PlayerCharacter::Update (0xAD), FreeCameraState::Update (0x03)");
+    }
+
+    void Reset()
+    {
+        for (auto& [id, plant] : g_plants) {
+            ReleasePlant(plant);
+        }
+        g_plants.clear();
+        g_skip.clear();
+        g_activePieces = 0;
+        g_rescanTimer = 0.0f;
+        g_lastPlayerTickNs.store(0, std::memory_order_relaxed);
+        g_lastAnyTickNs.store(0, std::memory_order_relaxed);
+        g_status.actors.store(0, std::memory_order_relaxed);
+        g_status.trees.store(0, std::memory_order_relaxed);
+        g_status.plants.store(0, std::memory_order_relaxed);
+        g_status.statics.store(0, std::memory_order_relaxed);
+        g_status.activePieces.store(0, std::memory_order_relaxed);
+        g_status.clones.store(0, std::memory_order_relaxed);
+        g_status.freeCamTick.store(false, std::memory_order_relaxed);
+    }
+}
