@@ -45,6 +45,7 @@ namespace IFol::Foliage
         constexpr float kWakeMargin = 16.0f;      // a piece wakes when a body is this close to touching it (a sprinter moves 8 to 10 a frame)
         constexpr float kShake = 0.45f;           // on a thin trunk: how much of a pushed branch's turn the branches next to it take up
         constexpr float kShakeRange = 220.0f;     // ... falling to nothing this far from it (model units at scale 1)
+        constexpr float kKickMax = 9.0f;  // rad/s a swung weapon may give a piece
         constexpr float kStemLength = 80.0f;      // an upright stiff stem longer than this bends less, in proportion
         constexpr float kShakeWake = 1.5f;        // ... and a resting branch wakes for it from this many degrees
         constexpr std::size_t kShakeWakesPerTick = 2;  // ... at most this many of them a tick
@@ -116,12 +117,16 @@ namespace IFol::Foliage
             Vec   a0;  // capsule axis bottom / top
             Vec   a1;
             float radius{ 0.0f };
+            Vec   vel;            // a swung weapon: how fast it moves ...
+            bool  kick{ false };  // ... and that it knocks pieces away instead of holding them aside
         };
 
         struct Capsule  // an actor in a plant's model space
         {
             Vec   a0, a1;
             float radius{ 0.0f };
+            Vec   vel;
+            bool  kick{ false };
         };
 
         struct PieceState
@@ -130,6 +135,7 @@ namespace IFol::Foliage
             Vec                        omega;
             Vec                        deltaOmega;  // change of omega in the last tick: children lag behind it
             Vec                        push;        // sum of the turns that would free each touching point
+            Vec                        kick;        // turn rate a swung weapon gave it in this tick
             Vec                        tilt;        // its own turn and those of everything it sits on
             Vec                        pivot;       // model space: the piece's pivot, or lower where it leaves a ceiling
             float                      pushWeight{ 0.0f };
@@ -232,12 +238,36 @@ namespace IFol::Foliage
             a_plant.activeTop = 0;
         }
 
+        // The largest mesh under a node, a few levels down.
+        void BiggestGeometry(RE::NiAVObject* a_object, int a_depth, RE::BSGeometry*& a_best, float& a_bestRadius)
+        {
+            if (!a_object) {
+                return;
+            }
+            if (auto* geom = a_object->AsGeometry()) {
+                const float r = geom->GetModelData().modelBound.radius * geom->world.scale;
+                if (r > a_bestRadius) {
+                    a_bestRadius = r;
+                    a_best = geom;
+                }
+                return;
+            }
+            if (auto* node = a_depth > 0 ? a_object->AsNode() : nullptr) {
+                for (auto& child : node->GetChildren()) {
+                    BiggestGeometry(child.get(), a_depth - 1, a_best, a_bestRadius);
+                }
+            }
+        }
+
         // The player's drawn weapons as thin capsules, while an attack is in progress (in VR: whenever drawn, the weapon
-        // follows the hand there). Read from the player's 3D in this frame only; nothing of it is kept.
+        // follows the hand there). Read from the player's 3D in this frame only; nothing of it is kept. A swung weapon
+        // knocks what it crosses (ActorInfo::kick) with the speed it has.
         void AddWeapons(RE::PlayerCharacter* a_player, std::vector<ActorInfo>& a_out)
         {
             static Vec          lastTip[2];
             static std::int64_t lastNs[2]{ 0, 0 };
+            static bool         logged[2]{ false, false };
+            static bool         loggedNone = false;
 
             const auto* state = a_player->AsActorState();
             if (!state || !state->IsWeaponDrawn()) {
@@ -252,37 +282,60 @@ namespace IFol::Foliage
             }
             static const RE::BSFixedString names[2]{ "WEAPON", "SHIELD" };  // right hand, left hand
             const auto                     nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            int                            made = 0;
             for (int h = 0; h < 2; ++h) {
-                auto* object = root->GetObjectByName(names[h]);
-                auto* node = object ? object->AsNode() : nullptr;
-                if (!node) {
-                    continue;
-                }
-                RE::NiAVObject* held = nullptr;
-                for (auto& child : node->GetChildren()) {
-                    if (child && child->worldBound.radius > 4.0f) {
-                        held = child.get();
-                        break;
+                auto*           node = root->GetObjectByName(names[h]);
+                RE::BSGeometry* held = nullptr;
+                float           radius = 4.0f;
+                if (node && node->AsNode()) {
+                    for (auto& child : node->AsNode()->GetChildren()) {
+                        BiggestGeometry(child.get(), 5, held, radius);
                     }
                 }
                 if (!held) {
                     continue;
                 }
-                // The node sits in the hand and the bound's centre about halfway along the weapon, whichever way its mesh points.
+                // The node sits in the hand; the mesh's bound reaches from about there to the tip, whichever way the mesh points.
                 const Vec   grip = node->world.translate;
-                const Vec   half = held->worldBound.center - grip;
+                const Vec   centre = held->world * held->GetModelData().modelBound.center;
+                const Vec   half = centre - grip;
                 const float halfLen = Len(half);
-                if (!(halfLen > 8.0f) || halfLen > 200.0f) {
-                    continue;  // bows, staves held mid-shaft, shields: nothing that sweeps ahead of the hand
+                const float length = halfLen + 0.85f * radius;
+                if (!(halfLen > 6.0f) || length < 25.0f || length > 400.0f) {
+                    continue;  // bows, shields: nothing that sweeps ahead of the hand
                 }
-                const Vec tip = grip + half * 2.0f;
-                a_out.push_back({ grip, tip, 6.0f });
-                // A swing covers more than a blade's width per frame: also the path the tip took since the last frame.
-                if (nowNs - lastNs[h] < 100'000'000 && Len(tip - lastTip[h]) < 250.0f && Len(tip - lastTip[h]) > 12.0f) {
-                    a_out.push_back({ lastTip[h], tip, 6.0f });
+                const Vec tip = grip + half * (length / halfLen);
+                ActorInfo blade{ grip, tip, 8.0f };
+                const float dt = static_cast<float>(nowNs - lastNs[h]) * 1e-9f;
+                if (dt > 0.0005f && dt < 0.1f && Len(tip - lastTip[h]) < 300.0f) {
+                    Vec         vel = (tip - lastTip[h]) / dt;
+                    const float speed = Len(vel);
+                    if (speed > 60.0f) {
+                        blade.vel = vel * (0.6f * std::min(1.0f, 2500.0f / speed));  // about what the middle of the blade does
+                        blade.kick = true;
+                        a_out.push_back(blade);
+                        // A swing covers more than a blade's width per frame: also the path the tip took since the last frame.
+                        ActorInfo path{ lastTip[h], tip, 8.0f };
+                        path.vel = blade.vel;
+                        path.kick = true;
+                        a_out.push_back(path);
+                    } else {
+                        a_out.push_back(blade);
+                    }
+                } else {
+                    a_out.push_back(blade);
                 }
+                ++made;
                 lastTip[h] = tip;
                 lastNs[h] = nowNs;
+                if (!logged[h]) {
+                    logged[h] = true;
+                    SKSE::log::info("Weapon collider: {} hand, {:.0f} units from hand to tip", h == 0 ? "right" : "left", length);
+                }
+            }
+            if (made == 0 && !loggedNone) {
+                loggedNone = true;
+                SKSE::log::info("Weapon collider: attack in progress but no weapon mesh found under the WEAPON or SHIELD node");
             }
         }
 
@@ -764,7 +817,12 @@ namespace IFol::Foliage
                 if (Len(c - worldCentre) > worldRadius + a.radius + skin * scale + 30.0f || capCount >= std::size(caps)) {
                     continue;
                 }
-                caps[capCount++] = { inv * a.a0, inv * a.a1, a.radius / scale };
+                caps[capCount] = { inv * a.a0, inv * a.a1, a.radius / scale };
+                if (a.kick) {
+                    caps[capCount].vel = inv * (a.a0 + a.vel) - caps[capCount].a0;
+                    caps[capCount].kick = true;
+                }
+                ++capCount;
             }
             const bool forced = debugBend != 0.0f && HorizDist(worldCentre, a_playerPos) < kDebugRange + worldRadius;
             if (capCount == 0 && a_plant.activeTop == 0 && !forced) {
@@ -928,6 +986,15 @@ namespace IFol::Foliage
                             d = d * (1e-3f / dist);
                             dist = 1e-3f;
                         }
+                        if (caps[c].kick) {
+                            // a swung weapon: the piece takes up its speed and is let go, no holding aside
+                            const Vec lv = def.shear ? axis * Dot(x - pivot, axis) : x - pivot;
+                            const Vec k = Cross(lv, caps[c].vel) * (gain / (Dot(lv, lv) + soft * soft));
+                            if (Dot(k, k) > Dot(st.kick, st.kick)) {
+                                st.kick = k;
+                            }
+                            continue;
+                        }
                         const float pen = reach - dist;
                         const Vec   move = d * (pen / dist);
                         deepest = std::max(deepest, pen);
@@ -1052,6 +1119,21 @@ namespace IFol::Foliage
                 }
                 if (parentState) {
                     st.omega -= parentState->deltaOmega * 0.6f;  // follow-through: the cluster lags its bough
+                }
+                if (Dot(st.kick, st.kick) > 0.0f) {
+                    Vec k = st.kick * kp.yield;
+                    st.kick = Vec();
+                    if (parentState && !defs[def.parent].shear) {
+                        k = parentState->motion.a.Transpose() * k;
+                    }
+                    k -= axis * (Dot(k, axis) * (def.shear ? 1.0f : 0.65f));
+                    const float rate = Len(k);
+                    if (rate > kKickMax) {
+                        k = k * (kKickMax / rate);
+                    }
+                    if (Len(k) > Len(st.omega)) {
+                        st.omega = k;
+                    }
                 }
                 const Vec   before = st.omega;
                 const float wc = std::min(std::max(w0 * std::sqrt(kContactGain), kTwoPi * kContactHz), 1.5f / h);
