@@ -20,7 +20,7 @@ namespace IFol
         std::atomic<bool>  cutCards{ true };  // flat root, vine and moss cards are cut across so they bend in segments too (same)
         std::atomic<float> strength{ 0.5f };  // scales how far pieces may turn
         std::atomic<float> smallStrength{ 0.5f };  // ... times this for flowers and other small plants
-        std::atomic<float> hangStrength{ 1.0f };   // ... times this for hanging vines, roots and moss
+        std::atomic<float> hangStrength{ 1.25f };   // ... times this for hanging vines, roots and moss
         std::atomic<float> treeStrength{ 1.6f };   // ... times this for the branches of trees
         std::atomic<float> stiffness{ 1.0f }; // scales how fast pieces swing
         std::atomic<float> actorRadius{ 22.0f };     // body radius of a human-sized actor (scaled by actor scale)

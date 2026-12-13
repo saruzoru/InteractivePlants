@@ -109,7 +109,7 @@ namespace IFol
         s.strands.store(ReadInt(L"iStrandsPerCard", 4, 1, 8));
         s.strength.store(ReadFloat(L"fStrength", 0.5f, 0.0f, 2.5f));
         s.smallStrength.store(ReadFloat(L"fSmallPlantStrength", 0.5f, 0.0f, 2.0f));
-        s.hangStrength.store(ReadFloat(L"fHangingStrength", 1.0f, 0.0f, 4.0f));
+        s.hangStrength.store(ReadFloat(L"fHangingStrength", 1.25f, 0.0f, 4.0f));
         s.treeStrength.store(ReadFloat(L"fTreeBranchStrength", 1.6f, 0.0f, 4.0f));
         s.stiffness.store(ReadFloat(L"fStiffness", 1.0f, 0.3f, 3.0f));
         s.actorRadius.store(ReadFloat(L"fActorRadius", 22.0f, 5.0f, 80.0f));
