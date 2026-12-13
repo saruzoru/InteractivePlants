@@ -143,6 +143,7 @@ namespace IFol::Pieces
         Vec                                  boundCenter;  // of everything that can move, model space
         float                                boundRadius{ 0.0f };
         bool                                 loggedFirstUse{ false };
+        bool                                 loggedLights{ false };
         std::uint32_t                        lastUsedFrame{ 0 };
         // What keeps the model's vertex data alive while we draw from it: the skin partition of a skinned shape, or
         // for a static shape a bare copy of the shape (no material) that shares its buffers. Released with the model.
@@ -169,6 +170,7 @@ namespace IFol::Pieces
         std::vector<RE::NiTransform>  proxies;  // skinned: stand-ins for the bone transforms
         RE::NiTransform               lastWorld;
         bool                          hasLast{ false };
+        std::vector<RE::NiPointer<RE::BSLight>> lights;  // kept alive while they are on the copy's light list
     };
 
     // The plain BSTriShapes a plant draws right now (follows the active child of switch nodes).

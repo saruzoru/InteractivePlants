@@ -1,7 +1,8 @@
 # Interactive Foliage
 
 SKSE plugin for Skyrim SE/AE. Branches, boughs, leaf clusters, fern fronds, flower stalks, hanging vines, roots and
-moss bend away from the player and from NPCs and swing back. It works on the meshes the game has loaded, from any
+moss bend away from the player and from NPCs and swing back. Weapon swings, arrows, spell projectiles and shout
+waves push them too. Optional: grass clumps lean away. It works on the meshes the game has loaded, from any
 mod: no data file, no mesh edits, no shader patch. Settings in `SKSE/Plugins/InteractiveFoliage.ini` or, with SKSE
 Menu Framework, in game (F1).
 
@@ -32,6 +33,8 @@ SKSE/Plugins/InteractiveFoliage.ini        (from InteractiveFoliage.ini)
 - `src/Alpha.cpp`: reads the opacity of a `.dds` so flat root and vine cards can be parted between their strands.
 - `src/Pieces.cpp`: draws an awake piece as its own shape and hides those triangles in the original.
 - `src/Foliage.cpp`: tracks plants and actors near the player and runs the spring simulation.
+- `src/Projectiles.cpp`: reads the game's live projectiles (arrows, spells, shout waves) and where they went off.
+- `src/Grass.cpp`: optional; leans grass clumps by rewriting their rows in the game's instance buffers.
 - `src/Settings.cpp`, `src/Menu.cpp`: INI and the SKSE Menu Framework page.
 
 ## License

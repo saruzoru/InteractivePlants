@@ -3,6 +3,7 @@
 #include "Menu.h"
 
 #include "Foliage.h"
+#include "Grass.h"
 #include "Settings.h"
 
 #include <Windows.h>
@@ -86,6 +87,21 @@ namespace IFol::Menu
             Slider("Swing-back damping", cfg.releaseDamping, 0.05f, 1.5f, "%.2f");
             Slider("Body radius", cfg.actorRadius, 5.0f, 80.0f, "%.0f");
 
+            Separator("Arrows, spells, shouts");
+            Checkbox("Arrows push", cfg.arrows);
+            Slider("Arrow force", cfg.arrowForce, 0.0f, 3.0f, "%.2f");
+            Checkbox("Spells push (bolts, streams, lightning, explosions)", cfg.spells);
+            Slider("Spell force", cfg.spellForce, 0.0f, 3.0f, "%.2f");
+            Checkbox("Shouts push (Unrelenting Force, breaths)", cfg.shouts);
+            Slider("Shout force", cfg.shoutForce, 0.0f, 3.0f, "%.2f");
+
+            Separator("Grass (experimental)");
+            Checkbox("Grass leans away from actors", cfg.grass);
+            Slider("Grass lean amount", cfg.grassStrength, 0.0f, 2.0f, "%.2f");
+            Slider("Grass reach beyond the body", cfg.grassReach, 5.0f, 100.0f, "%.0f");
+            Slider("Grass swing-back speed", cfg.grassSpeed, 0.2f, 4.0f, "%.2f");
+            Slider("Grass swing-back damping", cfg.grassDamping, 0.05f, 1.5f, "%.2f");
+
             Separator("Performance");
             SliderInt("Moving pieces at once", cfg.maxPieces, 8, 600);
             SliderInt("Segments of a hanging strand", cfg.segments, 1, 12);
@@ -153,6 +169,16 @@ namespace IFol::Menu
                 st.pendingModels.load(std::memory_order_relaxed), st.activePieces.load(std::memory_order_relaxed),
                 st.clones.load(std::memory_order_relaxed));
             Text(buf);
+            if (cfg.grass.load(std::memory_order_relaxed)) {
+                auto& gs = Grass::GetStatus();
+                if (gs.stopped.load(std::memory_order_relaxed)) {
+                    Text("Grass: stopped after a fault (see InteractiveFoliage.log). Restart the game.");
+                } else {
+                    std::snprintf(buf, sizeof(buf), "Grass: %u clumps leaning in %u of %u groups", gs.movingClumps.load(std::memory_order_relaxed),
+                        gs.movingGroups.load(std::memory_order_relaxed), gs.groups.load(std::memory_order_relaxed));
+                    Text(buf);
+                }
+            }
             std::snprintf(buf, sizeof(buf), "Last push: %s", Foliage::GetLastPushText().c_str());
             Text(buf);
         }

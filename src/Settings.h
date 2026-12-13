@@ -14,6 +14,18 @@ namespace IFol
         std::atomic<bool>  statics{ true };   // dead and fallen trees, driftwood, vines placed as plain statics
         std::atomic<bool>  npcs{ true };      // NPCs and creatures push too, not only the player
         std::atomic<bool>  weapons{ true };   // the player's weapon pushes while attacking
+        // What is in flight blows foliage aside, each kind with its own switch and force (1 = as built).
+        std::atomic<bool>  arrows{ true };    // arrows and bolts
+        std::atomic<bool>  spells{ true };    // spell projectiles, streams, lightning, and where they go off
+        std::atomic<bool>  shouts{ true };    // the wave of a shout or a breath
+        std::atomic<float> arrowForce{ 1.0f };
+        std::atomic<float> spellForce{ 1.0f };
+        std::atomic<float> shoutForce{ 1.0f };
+        std::atomic<bool>  grass{ false };    // grass leans away from actors (off unless switched on)
+        std::atomic<float> grassStrength{ 1.0f };  // scales how far grass leans (1 = about 35 degrees)
+        std::atomic<float> grassReach{ 30.0f };    // grass starts to lean this far outside an actor's body
+        std::atomic<float> grassSpeed{ 1.0f };     // scales how fast grass swings back
+        std::atomic<float> grassDamping{ 0.3f };   // damping ratio while grass swings back (lower = more wobble)
         std::atomic<int>   maxNpcs{ 8 };      // only this many, the ones nearest the player
         std::atomic<int>   maxPieces{ 200 };  // pieces that may be moving at one time
         std::atomic<int>   segments{ 12 };    // a hanging strand bends in up to this many segments (read when a model is first seen)

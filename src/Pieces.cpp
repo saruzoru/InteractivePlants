@@ -924,6 +924,65 @@ namespace IFol::Pieces
         }
     }
 
+    // A light lights only the shapes that carry it on their own list, and the game fills that list when a
+    // reference's 3D is attached, so a copy made later has none (a piece went dark beside a lantern while it bent).
+    // The copy's list follows the list of the shape it stands in for. No game function: the lights do not learn of
+    // the copy, so it holds a reference on each one, which keeps the pointers in its list alive until the next
+    // sync. Not in VR: the list's place there is not known. Returns the number of lights when the list changed.
+    static std::uint32_t SyncLights(Clone& a_clone, RE::BSTriShape* a_source)
+    {
+        if (REL::Module::IsVR() || !a_clone.geom || !a_source) {
+            return 0;
+        }
+        auto* from = netimmerse_cast<RE::BSLightingShaderProperty*>(a_source->GetGeometryRuntimeData().shaderProperty.get());
+        auto* to = netimmerse_cast<RE::BSLightingShaderProperty*>(a_clone.geom->GetGeometryRuntimeData().shaderProperty.get());
+        if (!from || !to || from == to || !from->lightData || !to->lightData || from->lightData == to->lightData) {
+            return 0;
+        }
+        auto&      src = from->lightData->lights;
+        auto&      dst = to->lightData->lights;
+        const auto count = src.size();
+        if (count > 64) {
+            return 0;
+        }
+        bool same = dst.size() == count && a_clone.lights.size() == count;
+        for (std::uint32_t i = 0; same && i < count; ++i) {
+            same = src[i] == dst[i];
+        }
+        if (same) {
+            return 0;
+        }
+        std::vector<RE::NiPointer<RE::BSLight>> held;
+        held.reserve(count);
+        dst.clear();
+        for (std::uint32_t i = 0; i < count; ++i) {
+            if (src[i]) {
+                held.emplace_back(src[i]);
+                dst.push_back(src[i]);
+            }
+        }
+        to->lightData->lightListFence = from->lightData->lightListFence;
+        to->lightData->activeLightMask = from->lightData->activeLightMask;
+        to->lightData->lightListChanged = true;
+        a_clone.lights.swap(held);  // the old references go last
+        return static_cast<std::uint32_t>(a_clone.lights.size());
+    }
+
+    static void DropLights(Clone& a_clone)
+    {
+        if (a_clone.lights.empty()) {
+            return;
+        }
+        if (a_clone.geom) {
+            auto* to = netimmerse_cast<RE::BSLightingShaderProperty*>(a_clone.geom->GetGeometryRuntimeData().shaderProperty.get());
+            if (to && to->lightData) {
+                to->lightData->lights.clear();
+                to->lightData->lightListChanged = true;
+            }
+        }
+        a_clone.lights.clear();
+    }
+
     bool MakeClones(Model& a_model, std::vector<ShapeInst>& a_shapes, std::uint32_t a_piece, std::vector<Clone>& a_out)
     {
         if (a_piece >= a_model.pieceShapes.size()) {
@@ -1063,6 +1122,11 @@ namespace IFol::Pieces
             clone->worldBound.radius *= 1.4f;
 
             out.geom.reset(clone);
+            const auto lit = SyncLights(out, source);
+            if (debug && lit > 0 && !a_model.loggedLights) {
+                a_model.loggedLights = true;
+                SKSE::log::info("{}: a piece took over {} light(s) of its shape", a_model.path, lit);
+            }
             a_out.push_back(std::move(out));  // the two lists keep their storage when the Clone object moves
             ++g_liveClones;
             if (debug && !a_model.loggedFirstUse) {
@@ -1091,6 +1155,7 @@ namespace IFol::Pieces
                     }
                 }
             }
+            DropLights(c);
             if (c.geom->parent) {
                 c.geom->parent->DetachChild(c.geom.get());
             }
@@ -1145,6 +1210,7 @@ namespace IFol::Pieces
         }
         clone->worldBound = source->worldBound;
         clone->worldBound.radius *= 1.4f;
+        SyncLights(a_clone, source);
     }
 
     void EndFrame()

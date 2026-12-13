@@ -17,7 +17,9 @@
 // and TESHavokUtilities::FindCollidableRef. No RELOCATION_ID of our own.
 #include "Foliage.h"
 
+#include "Grass.h"
 #include "Pieces.h"
+#include "Projectiles.h"
 #include "Settings.h"
 
 namespace IFol::Foliage
@@ -119,6 +121,8 @@ namespace IFol::Foliage
             float radius{ 0.0f };
             Vec   vel;            // a swung weapon: how fast it moves ...
             bool  kick{ false };  // ... and that it knocks pieces away instead of holding them aside
+            float blast{ 0.0f };  // > 0: a blast at a0; pieces are thrown outward at up to this speed, less further out
+            float limit{ 1.0f };  // a kick may set a piece turning this many times kKickMax
         };
 
         struct Capsule  // an actor in a plant's model space
@@ -127,6 +131,8 @@ namespace IFol::Foliage
             float radius{ 0.0f };
             Vec   vel;
             bool  kick{ false };
+            float blast{ 0.0f };
+            float limit{ 1.0f };
         };
 
         struct PieceState
@@ -136,6 +142,7 @@ namespace IFol::Foliage
             Vec                        deltaOmega;  // change of omega in the last tick: children lag behind it
             Vec                        push;        // sum of the turns that would free each touching point
             Vec                        kick;        // turn rate a swung weapon gave it in this tick
+            float                      kickLimit{ 1.0f };  // ... and how many times kKickMax that may be
             Vec                        tilt;        // its own turn and those of everything it sits on
             Vec                        pivot;       // model space: the piece's pivot, or lower where it leaves a ceiling
             float                      pushWeight{ 0.0f };
@@ -821,6 +828,8 @@ namespace IFol::Foliage
                 if (a.kick) {
                     caps[capCount].vel = inv * (a.a0 + a.vel) - caps[capCount].a0;
                     caps[capCount].kick = true;
+                    caps[capCount].blast = a.blast / scale;
+                    caps[capCount].limit = a.limit;
                 }
                 ++capCount;
             }
@@ -989,9 +998,11 @@ namespace IFol::Foliage
                         if (caps[c].kick) {
                             // a swung weapon: the piece takes up its speed and is let go, no holding aside
                             const Vec lv = def.shear ? axis * Dot(x - pivot, axis) : x - pivot;
-                            const Vec k = Cross(lv, caps[c].vel) * (gain / (Dot(lv, lv) + soft * soft));
+                            const Vec v = caps[c].blast > 0.0f ? d * (caps[c].blast * (1.0f - dist / reach) / dist) : caps[c].vel;
+                            const Vec k = Cross(lv, v) * (gain / (Dot(lv, lv) + soft * soft));
                             if (Dot(k, k) > Dot(st.kick, st.kick)) {
                                 st.kick = k;
+                                st.kickLimit = caps[c].limit;
                             }
                             continue;
                         }
@@ -1128,8 +1139,9 @@ namespace IFol::Foliage
                     }
                     k -= axis * (Dot(k, axis) * (def.shear ? 1.0f : 0.65f));
                     const float rate = Len(k);
-                    if (rate > kKickMax) {
-                        k = k * (kKickMax / rate);
+                    const float most = kKickMax * std::clamp(st.kickLimit, 0.1f, 4.0f);
+                    if (rate > most) {
+                        k = k * (most / rate);
                     }
                     if (Len(k) > Len(st.omega)) {
                         st.omega = k;
@@ -1223,7 +1235,40 @@ namespace IFol::Foliage
 
             const float dt = std::clamp(a_delta, 0.0f, 0.1f);
             g_time += dt;
-            const auto actors = CollectActors(a_player);
+            auto actors = CollectActors(a_player);
+            // what is in flight (arrows, spells, a shout's wave) and where it went off
+            static std::vector<Projectiles::Push> blows;
+            blows.clear();
+            if (dt > 0.0f) {
+                Projectiles::Collect(a_player->GetPosition(), s.scanRadius.load(std::memory_order_relaxed), dt, blows);
+            }
+            {
+                Grass::Pusher pushers[24];
+                std::size_t   count = 0;
+                const bool    grass = s.grass.load(std::memory_order_relaxed);
+                if (grass) {
+                    for (const auto& a : actors) {
+                        if (count < std::size(pushers)) {
+                            pushers[count++] = { a.a0, a.a1, a.radius };
+                        }
+                    }
+                    for (const auto& b : blows) {
+                        if (count < std::size(pushers)) {
+                            pushers[count++] = { b.a0, b.a1, b.radius, b.vel, b.blast > 0.0f, b.power };
+                        }
+                    }
+                }
+                Grass::Tick(pushers, count, dt, grass);
+            }
+            const std::size_t bodies = actors.size();
+            for (const auto& b : blows) {
+                ActorInfo info{ b.a0, b.a1, b.radius };
+                info.vel = b.vel;
+                info.kick = true;
+                info.blast = b.blast;
+                info.limit = b.limit;
+                actors.push_back(info);
+            }
             if (const auto generation = Blacklist::Generation(); generation != g_blacklistSeen) {
                 // the list changed: hand back what is on it now, look again at what was passed over
                 g_blacklistSeen = generation;
@@ -1242,7 +1287,16 @@ namespace IFol::Foliage
             if (g_rescanTimer <= 0.0f) {
                 g_rescanTimer = kRescanInterval;
                 const auto scanStart = std::chrono::steady_clock::now();
-                Rescan(a_player, actors);
+                if (blows.empty()) {
+                    Rescan(a_player, actors);
+                } else {
+                    // plants a fast thing will reach before the next scan are looked at now
+                    auto scan = actors;
+                    for (const auto& b : blows) {
+                        scan.push_back({ b.a1, b.ahead, b.radius });
+                    }
+                    Rescan(a_player, scan);
+                }
                 g_scanWorstUs = std::max(g_scanWorstUs, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - scanStart).count());
             }
             const Vec     playerPos = a_player->GetPosition();
@@ -1263,7 +1317,7 @@ namespace IFol::Foliage
             }
             Pieces::EndFrame();
 
-            g_status.actors.store(static_cast<std::uint32_t>(actors.size()), std::memory_order_relaxed);
+            g_status.actors.store(static_cast<std::uint32_t>(bodies), std::memory_order_relaxed);
             g_status.trees.store(trees, std::memory_order_relaxed);
             g_status.plants.store(plants, std::memory_order_relaxed);
             g_status.statics.store(statics, std::memory_order_relaxed);
@@ -1284,10 +1338,12 @@ namespace IFol::Foliage
                     g_statTimer = 0.0f;
                     if (trees || plants || statics) {
                         SKSE::log::info("stats 5s: actors={} tracked={}/{}/{} (tree/plant/static) models={} (+{} waiting) awake pieces={} draws={} (+{} parked) pushes={} tick={:.0f}/{:.0f} us (mean/worst) woken={} (most in one go {}, slowest {:.0f} us) scan worst {:.0f} us freeCam={}",
-                            actors.size(), trees, plants, statics, Pieces::ModelCount(), Pieces::PendingModels(), g_activePieces, Pieces::LiveClones(),
+                            bodies, trees, plants, statics, Pieces::ModelCount(), Pieces::PendingModels(), g_activePieces, Pieces::LiveClones(),
                             Pieces::ParkedClones(), g_statPushes, g_tickCount ? g_tickSumUs / static_cast<double>(g_tickCount) : 0.0, g_tickWorstUs,
                             g_statWoken, g_statWokenMost, g_wakeWorstUs, g_scanWorstUs, a_fromFreeCam ? 1 : 0);
                     }
+                    Grass::LogStats();
+                    Projectiles::LogStats();
                     g_statPushes = 0;
                     g_statWoken = 0;
                     g_statWokenMost = 0;
@@ -1313,8 +1369,11 @@ namespace IFol::Foliage
             g_lastPlayerTickNs.store(NowNs(), std::memory_order_relaxed);
             if (GetSettings().enabled.load(std::memory_order_relaxed)) {
                 Tick(a_this, a_delta, false);
-            } else if (!g_plants.empty()) {
-                Reset();
+            } else {
+                if (!g_plants.empty()) {
+                    Reset();
+                }
+                Grass::Tick(nullptr, 0, 0.0f, false);  // puts back what still leans, then does nothing
             }
         }
 
@@ -1379,6 +1438,8 @@ namespace IFol::Foliage
         g_plants.clear();
         g_skip.clear();
         g_activePieces = 0;
+        Grass::Forget();
+        Projectiles::Reset();
         g_rescanTimer = 0.0f;
         g_lastPlayerTickNs.store(0, std::memory_order_relaxed);
         g_lastAnyTickNs.store(0, std::memory_order_relaxed);
