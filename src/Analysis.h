@@ -100,6 +100,7 @@ namespace IFol::Analysis
         float           reach{ 0.0f };   // along the axis, with the segments that follow it
         float           anchorRadius{ 0.0f };
         float           thickness{ 0.0f };  // wood: radius of the limb where it starts (0 = not known)
+        bool            loose{ false };     // wood: thickness measured on a limb that is an island of its own
         V3              boundCenter;     // own geometry
         float           boundRadius{ 0.0f };
         V3              treeBoundCenter;  // own geometry and every piece below it
@@ -126,7 +127,7 @@ namespace IFol::Analysis
         bool                                   hanging{ false };
         // statistics for the log
         std::uint32_t triangles{ 0 }, islands{ 0 }, rigidIslands{ 0 }, rigidTris{ 0 }, fixedTris{ 0 }, flatDropped{ 0 },
-            highDropped{ 0 }, pieceTris{ 0 }, solidCards{ 0 }, limbs{ 0 }, segments{ 0 }, hinged{ 0 }, split{ 0 }, groundFlat{ 0 },
+            highDropped{ 0 }, pieceTris{ 0 }, solidCards{ 0 }, looseLimbs{ 0 }, limbs{ 0 }, segments{ 0 }, hinged{ 0 }, split{ 0 }, groundFlat{ 0 },
             partedCards{ 0 }, partings{ 0 }, unfolded{ 0 }, rehung{ 0 };
         float mergeDist{ 0.0f };
         float millis{ 0.0f };

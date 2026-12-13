@@ -14,7 +14,12 @@
 // the last clump of a group has swung back, the game's own rows are sent once and the group is left alone.
 //
 // Nothing here calls a game function. Everything read from the game is checked before use, and a read fault
-// switches the feature off for the session instead of taking the game down. Not in VR: never measured there.
+// switches the feature off for the session instead of taking the game down.
+//
+// Skyrim VR: never run. CommonLibSSE-NG gives the VR places of everything read here (the shape's instance data, the
+// grass node's children). The rows themselves were only seen on AE, so in VR a group is used only when its rows hold a
+// rotation as they do there (RowsAreRotations), checked before its D3D buffer is touched; any other group is left
+// alone. SE/AE count that check for the log and use every group as before.
 #include "Grass.h"
 
 #include "Settings.h"
@@ -87,8 +92,13 @@ namespace IFol::Grass
 
         // 5 s stats
         std::uint32_t g_statUploads = 0, g_statIndexed = 0, g_statRejected = 0, g_statFrames = 0, g_statMost = 0;
+        std::uint32_t g_statOdd = 0;  // groups whose rows hold no rotation
         double        g_statUs = 0.0, g_statWorstUs = 0.0;
         bool          g_loggedFirst = false;
+
+        // Skyrim VR: groups looked at / left alone, for one log line on the first frame with grass
+        std::uint32_t g_vrLooked = 0, g_vrOdd = 0;
+        bool          g_vrReported = false;
 
         void BuildHalfTable()
         {
@@ -147,6 +157,31 @@ namespace IFol::Grass
                    std::abs(m[1][2]) < 1e-3f && std::abs(m[2][0]) < 1e-3f && std::abs(m[2][1]) < 1e-3f;
         }
 
+        // True when the rows hold a rotation where it was measured on AE: the three matrix rows ([4 5 6], [8 9 10],
+        // [12 7 11]) of length 1 and at right angles. Looks at up to 8 rows spread over the group.
+        bool RowsAreRotations(const std::uint16_t* a_data, std::uint32_t a_count)
+        {
+            const std::uint32_t n = std::min<std::uint32_t>(a_count, 8);
+            const std::uint32_t step = a_count / n;
+            for (std::uint32_t k = 0; k < n; ++k) {
+                const std::uint16_t* row = a_data + static_cast<std::size_t>(k) * step * kRowWords;
+                const float          m[3][3] = {
+                    { g_half[row[4]], g_half[row[5]], g_half[row[6]] },
+                    { g_half[row[8]], g_half[row[9]], g_half[row[10]] },
+                    { g_half[row[12]], g_half[row[7]], g_half[row[11]] },
+                };
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = i; j < 3; ++j) {
+                        const float d = m[i][0] * m[j][0] + m[i][1] * m[j][1] + m[i][2] * m[j][2];
+                        if (std::abs(d - (i == j ? 1.0f : 0.0f)) > 0.1f) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
         void Upload(Group& a_group, const void* a_rows)
         {
             if (g_context && a_group.buffer) {
@@ -178,6 +213,19 @@ namespace IFol::Grass
             a_group.firstRow = a_firstRow;
             a_group.origin = a_origin;
             a_group.usable = false;
+
+            const bool rotations = RowsAreRotations(a_data, a_count);
+            if (!rotations) {
+                ++g_statOdd;
+            }
+            if (REL::Module::IsVR()) {
+                ++g_vrLooked;
+                if (!rotations) {
+                    ++g_vrOdd;
+                    ++g_statRejected;
+                    return;
+                }
+            }
 
             D3D11_BUFFER_DESC desc{};
             a_buffer->GetDesc(&desc);
@@ -493,6 +541,11 @@ namespace IFol::Grass
             if (!Walk()) {
                 return;
             }
+            if (!g_vrReported && g_vrLooked > 0) {
+                g_vrReported = true;
+                SKSE::log::info("Grass (Skyrim VR, untested): {} of the first {} groups hold rows as on SE/AE{}", g_vrLooked - g_vrOdd, g_vrLooked,
+                    g_vrOdd ? "; the others are left alone" : "");
+            }
 
             // groups that were leaning: gone from the game = forget them, never touch their buffer again
             const bool putBack = !a_on || g_forget;
@@ -576,7 +629,7 @@ namespace IFol::Grass
 
     void Tick(const Pusher* a_pushers, std::size_t a_count, float a_dt, bool a_on)
     {
-        if (g_failed || REL::Module::IsVR()) {
+        if (g_failed) {
             return;
         }
         __try {
@@ -605,9 +658,9 @@ namespace IFol::Grass
             g_loggedFirst = true;
             SKSE::log::info("Grass: on, {} groups found", g_live.size());
         }
-        SKSE::log::info("grass 5s: groups={} (indexed {}, rejected {}) leaning now={} most={} uploads={} tick={:.0f}/{:.0f} us (mean/worst)",
-            g_live.size(), g_statIndexed, g_statRejected, g_totalClumps, g_statMost, g_statUploads, g_statUs / g_statFrames, g_statWorstUs);
-        g_statUploads = g_statIndexed = g_statRejected = g_statFrames = g_statMost = 0;
+        SKSE::log::info("grass 5s: groups={} (indexed {}, rejected {}, no rotation {}) leaning now={} most={} uploads={} tick={:.0f}/{:.0f} us (mean/worst)",
+            g_live.size(), g_statIndexed, g_statRejected, g_statOdd, g_totalClumps, g_statMost, g_statUploads, g_statUs / g_statFrames, g_statWorstUs);
+        g_statUploads = g_statIndexed = g_statRejected = g_statFrames = g_statMost = g_statOdd = 0;
         g_statUs = g_statWorstUs = 0.0;
     }
 }

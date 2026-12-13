@@ -424,7 +424,8 @@ namespace IFol::Pieces
                 SKSE::log::info("model {}: {} tris, {} islands, {} rigid tris, {} pieces + {} sub-pieces ({} strand segments, {} hinged on the model's surface, {} cards cut with {} new vertices, {} cards parted along {} gaps between their strands, {} unfolded, {} re-hung, {} lying on the ground), {} tris can move{}{} ({:.1f} ms)",
                     a_model.path, res.triangles, res.islands, res.rigidTris, top, res.pieces.size() - top, res.segments, res.hinged, res.split, addedVertices, res.partedCards, res.partings, res.unfolded, res.rehung, res.groundFlat, res.pieceTris,
                     res.hanging ? ", hanging" : "", (a_model.smallPlant > 0.0f ? fmt::format(", small plant {:.2f}", a_model.smallPlant) : std::string()) +
-                        (a_model.thinTrunk > 0.0f ? fmt::format(", thin trunk {:.2f}", a_model.thinTrunk) : std::string()),
+                        (a_model.thinTrunk > 0.0f ? fmt::format(", thin trunk {:.2f}", a_model.thinTrunk) : std::string()) +
+                        (res.looseLimbs > 0 ? fmt::format(", {} loose limb(s) stiffened by their thickness", res.looseLimbs) : std::string()),
                     ms);
             }
             a_model.state.store(res.pieces.empty() ? Model::State::kEmpty : Model::State::kReady, std::memory_order_release);

@@ -43,6 +43,7 @@ namespace IFol::Foliage
         constexpr int   kMaxUp = 12;              // levels above a touched piece that feel the push
         constexpr float kWoodRadius = 2.5f;       // a limb this thick (radius, about 3.5 cm) bends the full wood angle
         constexpr float kLimbReach = 9.0f;        // a thin limb gives way this much sooner: its own collision stops the body at its bark
+        constexpr float kLooseLimb = 0.75f;       // bend and give of a thick limb that is a mesh island of its own, on top of its thickness
         constexpr float kRestSeconds = 0.75f;     // a piece is handed back to the plant after resting this long
         constexpr float kWakeMargin = 16.0f;      // a piece wakes when a body is this close to touching it (a sprinter moves 8 to 10 a frame)
         constexpr float kShake = 0.45f;           // on a thin trunk: how much of a pushed branch's turn the branches next to it take up
@@ -567,6 +568,12 @@ namespace IFol::Foliage
                         p.maxAngle *= flex;
                         p.yield = std::min(flex, 1.0f);
                         p.frequency *= std::clamp(std::sqrt(1.0f / slim), 0.8f, 1.7f);
+                        if (a_piece.loose) {
+                            // a thick limb of its own (fallen log, driftwood): the user found 1.4's amount a little
+                            // too much
+                            p.maxAngle *= kLooseLimb;
+                            p.yield *= kLooseLimb;
+                        }
                     }
                     return p;
                 }
@@ -1213,9 +1220,9 @@ namespace IFol::Foliage
                     std::snprintf(text, sizeof(text), "%08X %s: piece %u turned %.0f deg", a_plant.formID, model.path.c_str(), i, peak / kDegToRad);
                     SetLastPushText(text, model.path);
                     if (debug) {
-                        SKSE::log::info("push {} ({} piece, {:.0f} long, {:.1f} deep)", text,
+                        SKSE::log::info("push {} ({} piece, {:.0f} long{}, {:.1f} deep)", text,
                             defs[i].kind == Analysis::Kind::kWood ? "wood" : (defs[i].kind == Analysis::Kind::kStiff ? "stiff" : "leaf"),
-                            defs[i].length, deepest);
+                            defs[i].length, defs[i].thickness > 0.0f ? fmt::format(", radius {:.1f}{}", defs[i].thickness, defs[i].loose ? " loose" : "") : std::string(), deepest);
                     }
                 }
                 if (top.restTime > kRestSeconds && !forced) {

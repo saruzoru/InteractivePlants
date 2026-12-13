@@ -2002,6 +2002,111 @@ namespace IFol::Analysis
         };
 
         std::vector<std::vector<std::uint32_t>> ptris(res.pieces.size());
+        // A limb that is an island of its own (not cut off a trunk, so no radius measured where it starts) bent as far
+        // as a thumb-thick twig: the leg-thick limb of a fallen pine (treepineforestlog01, radius 5 to 6) swung like
+        // its twig cards. Its radius near the base: the median distance of its first third from the line through it.
+        // A spray of thin twigs is wide there too but encloses almost no volume, so the radius may not pass twice its
+        // 2V/A (the radius of a tube; two thirds of the base radius on a tapering limb). Only a limb thicker than the
+        // one that bends fully gets it: thinner wood bends as before.
+        std::vector<std::uint32_t> limbStamp(nv, kNoComp);
+        std::uint32_t              limbRound = 0;
+        auto looseLimb = [&](Piece& p, const std::vector<std::uint32_t>& a_tris) {
+            constexpr float kFullBend = 2.5f;  // Foliage's kWoodRadius
+            if (p.kind != Kind::kWood || p.thickness > 0.0f) {
+                return;
+            }
+            ++limbRound;
+            std::vector<std::uint32_t> verts;
+            std::vector<std::pair<std::array<std::uint32_t, 3>, std::uint32_t>> own;  // sorted corners (to find copies), triangle
+            for (const auto ti : a_tris) {
+                const auto& t = tris[ti];
+                if (t.card) {
+                    continue;
+                }
+                std::array<std::uint32_t, 3> s{ t.v[0], t.v[1], t.v[2] };
+                std::sort(s.begin(), s.end());
+                own.push_back({ s, ti });
+                for (const auto v : t.v) {
+                    if (limbStamp[v] != limbRound) {
+                        limbStamp[v] = limbRound;
+                        verts.push_back(v);
+                    }
+                }
+            }
+            if (verts.size() < 12 || own.size() < 12) {
+                return;
+            }
+            float span = 0.0f;
+            V3    centre;
+            for (const auto v : verts) {
+                span = std::max(span, Dist(wpos[v], p.pivot));
+                centre = centre + wpos[v];
+            }
+            centre = centre * (1.0f / static_cast<float>(verts.size()));
+            std::vector<V3> base;
+            for (const auto v : verts) {
+                if (Dist(wpos[v], p.pivot) <= 0.35f * span) {
+                    base.push_back(wpos[v]);
+                }
+            }
+            if (base.size() < 6) {
+                return;
+            }
+            V3 mid;
+            for (const auto& q : base) {
+                mid = mid + q;
+            }
+            mid = mid * (1.0f / static_cast<float>(base.size()));
+            double cov[3][3]{};
+            for (const auto& q : base) {
+                const double d[3] = { q.x - mid.x, q.y - mid.y, q.z - mid.z };
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 3; ++c) {
+                        cov[r][c] += d[r] * d[c];
+                    }
+                }
+            }
+            V3 dir = p.axis;
+            for (int it = 0; it < 24; ++it) {
+                const V3 next{ static_cast<float>(cov[0][0] * dir.x + cov[0][1] * dir.y + cov[0][2] * dir.z),
+                    static_cast<float>(cov[1][0] * dir.x + cov[1][1] * dir.y + cov[1][2] * dir.z),
+                    static_cast<float>(cov[2][0] * dir.x + cov[2][1] * dir.y + cov[2][2] * dir.z) };
+                const float n = Len(next);
+                if (n < 1e-6f) {
+                    break;
+                }
+                dir = next * (1.0f / n);
+            }
+            std::vector<float> off;
+            off.reserve(base.size());
+            for (const auto& q : base) {
+                const V3 d = q - mid;
+                off.push_back(Len(d - dir * Dot(d, dir)));
+            }
+            std::nth_element(off.begin(), off.begin() + static_cast<std::ptrdiff_t>(off.size() / 2), off.end());
+            const float radius = off[off.size() / 2];
+            // the same triangle twice (a back side, a second copy) counts once
+            std::sort(own.begin(), own.end());
+            own.erase(std::unique(own.begin(), own.end(), [](const auto& x, const auto& y) { return x.first == y.first; }), own.end());
+            double volume = 0.0, area = 0.0;
+            for (const auto& [key, ti] : own) {
+                const auto& t = tris[ti];
+                const V3    a = wpos[t.v[0]] - centre, b2 = wpos[t.v[1]] - centre, d = wpos[t.v[2]] - centre;
+                volume += static_cast<double>(Dot(a, Cross(b2, d)));
+                area += 0.5 * static_cast<double>(Len(Cross(b2 - a, d - a)));
+            }
+            if (area <= 0.0) {
+                return;
+            }
+            const float tube = static_cast<float>(std::abs(volume) / 3.0 / area);  // 2V/A
+            const float thick = std::min(radius, 2.0f * tube);
+            if (thick > kFullBend) {
+                p.thickness = thick;
+                p.loose = true;
+                ++res.looseLimbs;
+            }
+        };
+
         std::vector<std::uint8_t>               welded(res.pieces.size(), 0);  // a limb: one mesh with what it grows from
         for (std::uint32_t i = 0; i < build.size(); ++i) {
             if (finalOf[i] < 0) {
@@ -2022,6 +2127,7 @@ namespace IFol::Analysis
             }
             res.pieceTris += b.tris;
             finish(res.pieces[finalOf[i]], list, &b.seam, true);
+            looseLimb(res.pieces[finalOf[i]], list);
         }
 
         // ---- 7a. Ground cover: a card lying flat on the ground (a clover mat) does not swing about one of its ends
