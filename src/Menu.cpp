@@ -75,6 +75,7 @@ namespace IFol::Menu
             Checkbox("Dead and fallen trees, vines", cfg.statics);
             Checkbox("NPCs and creatures push too", cfg.npcs);
             SliderInt("NPCs counted (nearest)", cfg.maxNpcs, 0, 32);
+            Checkbox("Player's weapon pushes during attacks", cfg.weapons);
 
             Separator("Motion");
             Slider("Bend amount", cfg.strength, 0.0f, 2.5f, "%.2f");

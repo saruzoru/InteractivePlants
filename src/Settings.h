@@ -13,6 +13,7 @@ namespace IFol
         std::atomic<bool>  plants{ true };    // bushes, shrubs, ferns, flowers, hanging moss
         std::atomic<bool>  statics{ true };   // dead and fallen trees, driftwood, vines placed as plain statics
         std::atomic<bool>  npcs{ true };      // NPCs and creatures push too, not only the player
+        std::atomic<bool>  weapons{ true };   // the player's weapon pushes while attacking
         std::atomic<int>   maxNpcs{ 8 };      // only this many, the ones nearest the player
         std::atomic<int>   maxPieces{ 200 };  // pieces that may be moving at one time
         std::atomic<int>   segments{ 12 };    // a hanging strand bends in up to this many segments (read when a model is first seen)

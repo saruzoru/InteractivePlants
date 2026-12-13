@@ -102,6 +102,7 @@ namespace IFol
         s.plants.store(ReadBool(L"bPlants", true));
         s.statics.store(ReadBool(L"bStatics", true));
         s.npcs.store(ReadBool(L"bNPCs", true));
+        s.weapons.store(ReadBool(L"bPlayerWeapon", true));
         s.maxNpcs.store(ReadInt(L"iMaxNPCs", 8, 0, 32));
         s.maxPieces.store(ReadInt(L"iMaxMovingPieces", 200, 8, 600));
         s.segments.store(ReadInt(L"iStrandSegments", 12, 1, 12));
@@ -137,6 +138,7 @@ namespace IFol
         WriteBool(L"bPlants", s.plants.load());
         WriteBool(L"bStatics", s.statics.load());
         WriteBool(L"bNPCs", s.npcs.load());
+        WriteBool(L"bPlayerWeapon", s.weapons.load());
         WriteFloat(L"iMaxNPCs", static_cast<float>(s.maxNpcs.load()), 0);
         WriteFloat(L"iMaxMovingPieces", static_cast<float>(s.maxPieces.load()), 0);
         WriteFloat(L"iStrandSegments", static_cast<float>(s.segments.load()), 0);

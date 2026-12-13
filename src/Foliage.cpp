@@ -232,6 +232,60 @@ namespace IFol::Foliage
             a_plant.activeTop = 0;
         }
 
+        // The player's drawn weapons as thin capsules, while an attack is in progress (in VR: whenever drawn, the weapon
+        // follows the hand there). Read from the player's 3D in this frame only; nothing of it is kept.
+        void AddWeapons(RE::PlayerCharacter* a_player, std::vector<ActorInfo>& a_out)
+        {
+            static Vec          lastTip[2];
+            static std::int64_t lastNs[2]{ 0, 0 };
+
+            const auto* state = a_player->AsActorState();
+            if (!state || !state->IsWeaponDrawn()) {
+                return;
+            }
+            if (!REL::Module::IsVR() && state->GetAttackState() == RE::ATTACK_STATE_ENUM::kNone) {
+                return;
+            }
+            auto* root = a_player->GetCurrent3D();
+            if (!root) {
+                return;
+            }
+            static const RE::BSFixedString names[2]{ "WEAPON", "SHIELD" };  // right hand, left hand
+            const auto                     nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            for (int h = 0; h < 2; ++h) {
+                auto* object = root->GetObjectByName(names[h]);
+                auto* node = object ? object->AsNode() : nullptr;
+                if (!node) {
+                    continue;
+                }
+                RE::NiAVObject* held = nullptr;
+                for (auto& child : node->GetChildren()) {
+                    if (child && child->worldBound.radius > 4.0f) {
+                        held = child.get();
+                        break;
+                    }
+                }
+                if (!held) {
+                    continue;
+                }
+                // The node sits in the hand and the bound's centre about halfway along the weapon, whichever way its mesh points.
+                const Vec   grip = node->world.translate;
+                const Vec   half = held->worldBound.center - grip;
+                const float halfLen = Len(half);
+                if (!(halfLen > 8.0f) || halfLen > 200.0f) {
+                    continue;  // bows, staves held mid-shaft, shields: nothing that sweeps ahead of the hand
+                }
+                const Vec tip = grip + half * 2.0f;
+                a_out.push_back({ grip, tip, 6.0f });
+                // A swing covers more than a blade's width per frame: also the path the tip took since the last frame.
+                if (nowNs - lastNs[h] < 100'000'000 && Len(tip - lastTip[h]) < 250.0f && Len(tip - lastTip[h]) > 12.0f) {
+                    a_out.push_back({ lastTip[h], tip, 6.0f });
+                }
+                lastTip[h] = tip;
+                lastNs[h] = nowNs;
+            }
+        }
+
         std::vector<ActorInfo> CollectActors(RE::PlayerCharacter* a_player)
         {
             const auto&            s = GetSettings();
@@ -266,6 +320,9 @@ namespace IFol::Foliage
 
             if (a_player->Is3DLoaded()) {
                 add(a_player);
+                if (s.weapons.load(std::memory_order_relaxed)) {
+                    AddWeapons(a_player, out);
+                }
             }
             if (s.npcs.load(std::memory_order_relaxed) && maxNpcs > 0) {
                 if (auto* lists = RE::ProcessLists::GetSingleton()) {
