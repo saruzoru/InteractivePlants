@@ -45,6 +45,7 @@ namespace IFol::Foliage
         constexpr float kWakeMargin = 16.0f;      // a piece wakes when a body is this close to touching it (a sprinter moves 8 to 10 a frame)
         constexpr float kShake = 0.45f;           // on a thin trunk: how much of a pushed branch's turn the branches next to it take up
         constexpr float kShakeRange = 220.0f;     // ... falling to nothing this far from it (model units at scale 1)
+        constexpr float kStemLength = 80.0f;      // an upright stiff stem longer than this bends less, in proportion
         constexpr float kShakeWake = 1.5f;        // ... and a resting branch wakes for it from this many degrees
         constexpr std::size_t kShakeWakesPerTick = 2;  // ... at most this many of them a tick
         constexpr float kDebugRange = 700.0f;
@@ -387,7 +388,7 @@ namespace IFol::Foliage
                 plant.formID = formID;
                 plant.root.reset(root);
                 plant.switchNode.reset(switchNode);
-                plant.switchIndex = switchNode ? switchNode->index : -1;
+                plant.switchIndex = switchNode ? Pieces::SwitchIndex(switchNode) : -1;
                 plant.model = std::move(model);
                 plant.category = category;
                 plant.shapes.resize(shapes.size());
@@ -408,7 +409,7 @@ namespace IFol::Foliage
                 auto&      plant = it->second;
                 const auto ref = plant.ref.get();
                 const bool gone = !ref || ref->Get3D() != plant.root.get();
-                const bool lodChanged = plant.switchNode && plant.switchNode->index != plant.switchIndex;
+                const bool lodChanged = plant.switchNode && Pieces::SwitchIndex(plant.switchNode.get()) != plant.switchIndex;
                 const bool off = !CategoryEnabled(plant.category);
                 const bool farAway = plant.activeTop == 0 && !NearAnyActor(plant.root->worldBound, a_actors, 400.0f);
                 if (gone || lodChanged || off || farAway) {
@@ -453,7 +454,17 @@ namespace IFol::Foliage
                     return p;
                 }
             case Analysis::Kind::kStiff:
-                return { 3.0f, 30.0f, 1.15f };
+                {
+                    // The upright stem of a tall shrub (the young pine: 198 long, most of the plant on it) leaned 22
+                    // degrees like a flower stalk. From 80 units up, the longer the stem the less it gives.
+                    KindParams p{ 3.0f, 30.0f, 1.15f };
+                    if (a_piece.parent < 0 && a_piece.axis.z > 0.7f && a_piece.length > kStemLength) {
+                        const float f = std::clamp(kStemLength / a_piece.length, 0.25f, 1.0f);
+                        p.maxAngle *= f;
+                        p.yield *= f;
+                    }
+                    return p;
+                }
             default:
                 return { 2.4f, 55.0f, 1.0f };
             }
@@ -1100,7 +1111,7 @@ namespace IFol::Foliage
             for (auto it = g_plants.begin(); it != g_plants.end();) {
                 auto&      plant = it->second;
                 const auto ref = plant.ref.get();
-                if (!ref || ref->Get3D() != plant.root.get() || (plant.switchNode && plant.switchNode->index != plant.switchIndex)) {
+                if (!ref || ref->Get3D() != plant.root.get() || (plant.switchNode && Pieces::SwitchIndex(plant.switchNode.get()) != plant.switchIndex)) {
                     ReleasePlant(plant);
                     it = g_plants.erase(it);
                     continue;

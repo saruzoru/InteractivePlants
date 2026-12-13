@@ -11,6 +11,15 @@
 
 namespace IFol::Pieces
 {
+    // NiSwitchNode::index. In a build that also covers VR, CommonLibSSE-NG declares NiNode without its child array, so
+    // the members NiSwitchNode adds sit at the wrong offsets and `sw->index` reads the child array instead (1.2.0
+    // tracked no tree with a LOD switch for that reason). Offsets: SE/AE NiNode ends at 0x128, VR at 0x150; index
+    // is 4 past that in both, as in the single-runtime headers.
+    inline std::int32_t SwitchIndex(RE::NiSwitchNode* a_switch)
+    {
+        return REL::RelocateMember<std::int32_t>(a_switch, 0x12C, 0x154);
+    }
+
     using Vec = RE::NiPoint3;
 
     struct Affine  // x' = a x + b

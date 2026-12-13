@@ -770,8 +770,9 @@ namespace IFol::Pieces
                 if (!a_switch) {
                     a_switch = sw;
                 }
-                const auto active = static_cast<std::uint16_t>(std::clamp(sw->index, 0, 0xFFFF));
-                if (sw->index >= 0 && active < children.size() && children[active]) {
+                const auto index = SwitchIndex(sw);
+                const auto active = static_cast<std::uint16_t>(std::clamp(index, 0, 0xFFFF));
+                if (index >= 0 && active < children.size() && children[active]) {
                     CollectShapes(children[active].get(), a_out, a_switch);
                 }
                 return;
