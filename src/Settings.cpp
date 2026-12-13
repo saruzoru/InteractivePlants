@@ -110,7 +110,7 @@ namespace IFol
         s.strength.store(ReadFloat(L"fStrength", 0.5f, 0.0f, 2.5f));
         s.smallStrength.store(ReadFloat(L"fSmallPlantStrength", 0.5f, 0.0f, 2.0f));
         s.hangStrength.store(ReadFloat(L"fHangingStrength", 1.0f, 0.0f, 4.0f));
-        s.treeStrength.store(ReadFloat(L"fTreeBranchStrength", 1.0f, 0.0f, 4.0f));
+        s.treeStrength.store(ReadFloat(L"fTreeBranchStrength", 1.6f, 0.0f, 4.0f));
         s.stiffness.store(ReadFloat(L"fStiffness", 1.0f, 0.3f, 3.0f));
         s.actorRadius.store(ReadFloat(L"fActorRadius", 22.0f, 5.0f, 80.0f));
         s.releaseDamping.store(ReadFloat(L"fReleaseDamping", 0.22f, 0.05f, 1.5f));
@@ -126,6 +126,7 @@ namespace IFol
             s.enabled.load(), s.trees.load(), s.plants.load(), s.statics.load(), s.npcs.load(), s.maxNpcs.load(), s.maxPieces.load(),
             s.segments.load(), s.cutCards.load(), s.strands.load(), s.strength.load(), s.smallStrength.load(), s.hangStrength.load(), s.treeStrength.load(), s.stiffness.load(), s.actorRadius.load(), s.releaseDamping.load(), s.scanRadius.load(), s.include.size(),
             s.exclude.size(), s.debug.load());
+        Blacklist::Load();
     }
 
     void SaveSettings()
@@ -151,6 +152,107 @@ namespace IFol
         WriteFloat(L"fScanRadius", s.scanRadius.load(), 0);
         WriteBool(L"bDebugLog", s.debug.load());
         SKSE::log::info("Settings saved to InteractivePlants.ini");
+    }
+
+    namespace Blacklist
+    {
+        namespace
+        {
+            std::mutex                 g_lock;
+            std::vector<std::string>   g_list;
+            std::atomic<std::uint32_t> g_generation{ 0 };
+
+            std::filesystem::path FilePath()
+            {
+                return std::filesystem::path(IniPath()).replace_filename(L"InteractivePlants_Blacklist.txt");
+            }
+
+            std::string Clean(std::string a_text)
+            {
+                std::string out;
+                for (const char c : a_text) {
+                    if (c == '\r' || c == '\n') {
+                        break;
+                    }
+                    out.push_back(c == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+                }
+                while (!out.empty() && (out.back() == ' ' || out.back() == '\t')) {
+                    out.pop_back();
+                }
+                const auto first = out.find_first_not_of(" \t");
+                return first == std::string::npos ? std::string() : out.substr(first);
+            }
+
+            void Save()  // g_lock held
+            {
+                std::ofstream out(FilePath(), std::ios::trunc);
+                if (!out) {
+                    SKSE::log::warn("Blacklist: cannot write InteractivePlants_Blacklist.txt");
+                    return;
+                }
+                out << "; Interactive Plants leaves alone every plant whose mesh path contains one of these lines.\n";
+                for (const auto& e : g_list) {
+                    out << e << "\n";
+                }
+            }
+        }
+
+        void Load()
+        {
+            std::lock_guard lock(g_lock);
+            g_list.clear();
+            std::ifstream in(FilePath());
+            std::string   line;
+            while (in && std::getline(in, line)) {
+                auto e = Clean(line);
+                if (!e.empty() && e[0] != ';' && std::ranges::find(g_list, e) == g_list.end()) {
+                    g_list.push_back(std::move(e));
+                }
+            }
+            g_generation.fetch_add(1, std::memory_order_relaxed);
+            SKSE::log::info("Blacklist: {} entries", g_list.size());
+        }
+
+        std::vector<std::string> List()
+        {
+            std::lock_guard lock(g_lock);
+            return g_list;
+        }
+
+        bool Has(const std::string& a_lowerPath)
+        {
+            std::lock_guard lock(g_lock);
+            return std::ranges::any_of(g_list, [&](const std::string& e) { return a_lowerPath.find(e) != std::string::npos; });
+        }
+
+        bool Add(std::string a_entry)
+        {
+            auto e = Clean(std::move(a_entry));
+            if (e.size() < 3 || e[0] == ';') {  // one or two letters would match half the game
+                return false;
+            }
+            std::lock_guard lock(g_lock);
+            if (std::ranges::find(g_list, e) != g_list.end()) {
+                return false;
+            }
+            SKSE::log::info("Blacklist: added {}", e);
+            g_list.push_back(std::move(e));
+            Save();
+            g_generation.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+
+        void Remove(const std::string& a_entry)
+        {
+            std::lock_guard lock(g_lock);
+            if (std::erase(g_list, a_entry) > 0) {
+                SKSE::log::info("Blacklist: removed {}", a_entry);
+                Save();
+                g_generation.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
+        std::uint32_t Generation() { return g_generation.load(std::memory_order_relaxed); }
     }
 
     void ReloadDebugKeys()

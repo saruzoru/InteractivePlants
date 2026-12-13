@@ -21,7 +21,7 @@ namespace IFol
         std::atomic<float> strength{ 0.5f };  // scales how far pieces may turn
         std::atomic<float> smallStrength{ 0.5f };  // ... times this for flowers and other small plants
         std::atomic<float> hangStrength{ 1.0f };   // ... times this for hanging vines, roots and moss
-        std::atomic<float> treeStrength{ 1.0f };   // ... times this for the branches of trees
+        std::atomic<float> treeStrength{ 1.6f };   // ... times this for the branches of trees
         std::atomic<float> stiffness{ 1.0f }; // scales how fast pieces swing
         std::atomic<float> actorRadius{ 22.0f };     // body radius of a human-sized actor (scaled by actor scale)
         std::atomic<float> releaseDamping{ 0.22f };  // damping ratio while swinging back (lower = more wobble)
@@ -39,4 +39,17 @@ namespace IFol
     void      LoadSettings();
     void      SaveSettings();
     void      ReloadDebugKeys();  // main thread, about once a second while bDebugLog=1
+
+    // Plants the user wants left alone, whatever their type: lower-case parts of mesh paths, one per line in
+    // Data/SKSE/Plugins/InteractivePlants_Blacklist.txt (written on every change, not part of the release, so an
+    // update of the mod keeps it). Any thread.
+    namespace Blacklist
+    {
+        void                     Load();
+        std::vector<std::string> List();
+        bool                     Has(const std::string& a_lowerPath);
+        bool                     Add(std::string a_entry);  // false: empty or already there
+        void                     Remove(const std::string& a_entry);
+        std::uint32_t            Generation();  // changes with every Add and Remove
+    }
 }

@@ -168,6 +168,8 @@ namespace IFol::Foliage
         Status      g_status;
         std::mutex  g_lastPushLock;
         std::string g_lastPushText = "none yet";
+        std::string g_lastPushModel;
+        std::uint32_t g_blacklistSeen = 0;  // Blacklist::Generation() the tracked plants were checked against
 
         // main thread only
         std::unordered_map<RE::FormID, Plant>           g_plants;
@@ -197,10 +199,11 @@ namespace IFol::Foliage
             return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         }
 
-        void SetLastPushText(std::string a_text)
+        void SetLastPushText(std::string a_text, const std::string& a_model)
         {
             std::lock_guard lock(g_lastPushLock);
             g_lastPushText = std::move(a_text);
+            g_lastPushModel = a_model;
         }
 
         std::string Lower(const char* a_text)
@@ -359,7 +362,7 @@ namespace IFol::Foliage
                 const bool isLeaf = isTree || netimmerse_cast<RE::BSLeafAnimNode*>(root) != nullptr;
                 const auto formType = base->GetFormType();
                 const auto category = isTree ? Category::kTree : ((isLeaf || formType != RE::FormType::Static) ? Category::kPlant : Category::kStatic);
-                const bool wanted = isLeaf || (!HasAny(path, s.exclude) && (formType != RE::FormType::Static || HasAny(path, s.include)));
+                const bool wanted = !Blacklist::Has(path) && (isLeaf || (!HasAny(path, s.exclude) && (formType != RE::FormType::Static || HasAny(path, s.include))));
                 if (!wanted) {
                     g_skip[formID] = root;
                     continue;
@@ -1046,7 +1049,7 @@ namespace IFol::Foliage
                     ++g_statPushes;
                     char text[200];
                     std::snprintf(text, sizeof(text), "%08X %s: piece %u turned %.0f deg", a_plant.formID, model.path.c_str(), i, peak / kDegToRad);
-                    SetLastPushText(text);
+                    SetLastPushText(text, model.path);
                     if (debug) {
                         SKSE::log::info("push {} ({} piece, {:.0f} long, {:.1f} deep)", text,
                             defs[i].kind == Analysis::Kind::kWood ? "wood" : (defs[i].kind == Analysis::Kind::kStiff ? "stiff" : "leaf"),
@@ -1071,6 +1074,20 @@ namespace IFol::Foliage
             const float dt = std::clamp(a_delta, 0.0f, 0.1f);
             g_time += dt;
             const auto actors = CollectActors(a_player);
+            if (const auto generation = Blacklist::Generation(); generation != g_blacklistSeen) {
+                // the list changed: hand back what is on it now, look again at what was passed over
+                g_blacklistSeen = generation;
+                for (auto it = g_plants.begin(); it != g_plants.end();) {
+                    if (it->second.model && Blacklist::Has(it->second.model->path)) {
+                        ReleasePlant(it->second);
+                        it = g_plants.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                g_skip.clear();
+                g_rescanTimer = 0.0f;
+            }
             g_rescanTimer -= dt;
             if (g_rescanTimer <= 0.0f) {
                 g_rescanTimer = kRescanInterval;
@@ -1175,6 +1192,12 @@ namespace IFol::Foliage
     }
 
     Status& GetStatus() { return g_status; }
+
+    std::string GetLastPushModel()
+    {
+        std::lock_guard lock(g_lastPushLock);
+        return g_lastPushModel;
+    }
 
     std::string GetLastPushText()
     {

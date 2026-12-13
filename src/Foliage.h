@@ -22,4 +22,5 @@ namespace IFol::Foliage
     void        Reset();    // hand every piece back and drop every tracked plant (game load / new game)
     Status&     GetStatus();
     std::string GetLastPushText();
+    std::string GetLastPushModel();  // mesh path of the plant pushed last, empty before the first push
 }

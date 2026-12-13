@@ -24,6 +24,7 @@ namespace IFol::Menu
             bool (*button)(const char*, ImVec2) = nullptr;
             void (*text)(const char*, const char*) = nullptr;
             void (*separatorText)(const char*) = nullptr;
+            bool (*inputText)(const char*, char*, std::size_t, int, void*, void*) = nullptr;
         } g_ui;
 
         void Text(const char* a_text) { g_ui.text(a_text, nullptr); }
@@ -104,6 +105,41 @@ namespace IFol::Menu
                 }
             }
 
+            Separator("Blacklist");
+            Text("Plants on this list are left alone. An entry is a mesh name or part of a mesh path.");
+            if (const auto last = Foliage::GetLastPushModel(); !last.empty() && !Blacklist::Has(last)) {
+                std::snprintf(buf, sizeof(buf), "Add the plant pushed last: %s", last.c_str());
+                if (g_ui.button(buf, ImVec2{ 0.0f, 0.0f })) {
+                    Blacklist::Add(last);
+                }
+            }
+            if (g_ui.button("Add the object selected in the console", ImVec2{ 0.0f, 0.0f })) {
+                if (auto* t = SKSE::GetTaskInterface()) {
+                    t->AddTask([]() {
+                        const auto  ref = RE::Console::GetSelectedRef();
+                        auto*       base = ref ? ref->GetBaseObject() : nullptr;
+                        auto*       model = base ? base->As<RE::TESModel>() : nullptr;
+                        const char* path = model ? model->GetModel() : nullptr;
+                        if (path && *path) {
+                            Blacklist::Add(path);
+                        }
+                    });
+                }
+            }
+            if (g_ui.inputText) {
+                static char entry[160]{};
+                g_ui.inputText("Mesh name or path part", entry, sizeof(entry), 0, nullptr, nullptr);
+                if (g_ui.button("Add what is typed", ImVec2{ 0.0f, 0.0f }) && Blacklist::Add(entry)) {
+                    entry[0] = 0;
+                }
+            }
+            for (const auto& e : Blacklist::List()) {
+                std::snprintf(buf, sizeof(buf), "Remove  %s", e.c_str());
+                if (g_ui.button(buf, ImVec2{ 0.0f, 0.0f })) {
+                    Blacklist::Remove(e);
+                }
+            }
+
             Separator("Status");
             if (!st.hooked.load(std::memory_order_relaxed)) {
                 Text("Not active: hooks not installed (see InteractivePlants.log).");
@@ -141,6 +177,7 @@ namespace IFol::Menu
                         Resolve(m, "igSliderFloat", g_ui.sliderFloat) && Resolve(m, "igButton", g_ui.button) &&
                         Resolve(m, "igTextUnformatted", g_ui.text);
         Resolve(m, "igSeparatorText", g_ui.separatorText);
+        Resolve(m, "igInputText", g_ui.inputText);
         if (!ok) {
             SKSE::log::warn("SKSE Menu Framework exports incomplete: settings only in InteractivePlants.ini");
             return;

@@ -50,7 +50,9 @@ namespace IFol::Analysis
         float slender{ 14.0f };       // ... nor wood shorter than this many radii
         float touch{ 8.0f };          // an island this close to the rigid core is joined to it
         float minFree{ 14.0f };       // a piece must stick out at least this far from its support
-        float reach{ 520.0f };        // pieces that start higher than this above the model's base are left alone
+        // Pieces that start higher than this above the model's lowest point are left alone. No limit: a fallen tree
+        // and a tree that grows off a rock face have their crown at walking height, far above that point.
+        float reach{ 1.0e9f };
         float minChild{ 22.0f };      // a part shorter than this moves with its parent
         float limbRadius{ 5.5f };     // a limb of a welded trunk thicker than this where it starts stays put
         float limbLength{ 420.0f };   // a limb of a welded trunk longer than this is split further or stays put
