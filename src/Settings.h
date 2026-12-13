@@ -4,7 +4,7 @@
 
 namespace IFol
 {
-    // Read at load (Data/SKSE/Plugins/InteractivePlants.ini) and editable live from the F1 menu: atomics only,
+    // Read at load (Data/SKSE/Plugins/InteractiveFoliage.ini) and editable live from the F1 menu: atomics only,
     // except the two path lists, which are read once at load. Distances in game units.
     struct Settings
     {
@@ -41,7 +41,7 @@ namespace IFol
     void      ReloadDebugKeys();  // main thread, about once a second while bDebugLog=1
 
     // Plants the user wants left alone, whatever their type: lower-case parts of mesh paths, one per line in
-    // Data/SKSE/Plugins/InteractivePlants_Blacklist.txt (written on every change, not part of the release, so an
+    // Data/SKSE/Plugins/InteractiveFoliage_Blacklist.txt (written on every change, not part of the release, so an
     // update of the mod keeps it). Any thread.
     namespace Blacklist
     {

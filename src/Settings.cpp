@@ -14,7 +14,7 @@ namespace IFol
         std::wstring IniPath()
         {
             std::error_code ec;
-            auto p = std::filesystem::current_path(ec) / L"Data" / L"SKSE" / L"Plugins" / L"InteractivePlants.ini";
+            auto p = std::filesystem::current_path(ec) / L"Data" / L"SKSE" / L"Plugins" / L"InteractiveFoliage.ini";
             return p.wstring();
         }
 
@@ -151,7 +151,7 @@ namespace IFol
         WriteFloat(L"fReleaseDamping", s.releaseDamping.load(), 2);
         WriteFloat(L"fScanRadius", s.scanRadius.load(), 0);
         WriteBool(L"bDebugLog", s.debug.load());
-        SKSE::log::info("Settings saved to InteractivePlants.ini");
+        SKSE::log::info("Settings saved to InteractiveFoliage.ini");
     }
 
     namespace Blacklist
@@ -164,7 +164,7 @@ namespace IFol
 
             std::filesystem::path FilePath()
             {
-                return std::filesystem::path(IniPath()).replace_filename(L"InteractivePlants_Blacklist.txt");
+                return std::filesystem::path(IniPath()).replace_filename(L"InteractiveFoliage_Blacklist.txt");
             }
 
             std::string Clean(std::string a_text)
@@ -187,10 +187,10 @@ namespace IFol
             {
                 std::ofstream out(FilePath(), std::ios::trunc);
                 if (!out) {
-                    SKSE::log::warn("Blacklist: cannot write InteractivePlants_Blacklist.txt");
+                    SKSE::log::warn("Blacklist: cannot write InteractiveFoliage_Blacklist.txt");
                     return;
                 }
-                out << "; Interactive Plants leaves alone every plant whose mesh path contains one of these lines.\n";
+                out << "; Interactive Foliage leaves alone every plant whose mesh path contains one of these lines.\n";
                 for (const auto& e : g_list) {
                     out << e << "\n";
                 }

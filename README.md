@@ -1,8 +1,8 @@
-# Interactive Plants
+# Interactive Foliage
 
 SKSE plugin for Skyrim SE/AE. Branches, boughs, leaf clusters, fern fronds, flower stalks, hanging vines, roots and
 moss bend away from the player and from NPCs and swing back. It works on the meshes the game has loaded, from any
-mod: no data file, no mesh edits, no shader patch. Settings in `SKSE/Plugins/InteractivePlants.ini` or, with SKSE
+mod: no data file, no mesh edits, no shader patch. Settings in `SKSE/Plugins/InteractiveFoliage.ini` or, with SKSE
 Menu Framework, in game (F1).
 
 ## Build
@@ -16,14 +16,14 @@ Requirements: Visual Studio 2022 (C++ desktop workload), CMake 3.25+, Ninja, vcp
 
 ```
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
-cmake --build build --target InteractivePlants
+cmake --build build --target InteractiveFoliage
 ```
 
-Output: `build/InteractivePlants.dll`. Install layout:
+Output: `build/InteractiveFoliage.dll`. Install layout:
 
 ```
-SKSE/Plugins/InteractivePlants.dll
-SKSE/Plugins/InteractivePlants.ini        (from InteractivePlants.ini)
+SKSE/Plugins/InteractiveFoliage.dll
+SKSE/Plugins/InteractiveFoliage.ini        (from InteractiveFoliage.ini)
 ```
 
 ## Source layout

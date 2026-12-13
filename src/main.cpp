@@ -34,9 +34,9 @@ namespace
         }
         std::error_code ec;
         std::filesystem::create_directories(*path, ec);
-        *path /= "InteractivePlants.log";
+        *path /= "InteractiveFoliage.log";
         auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path->string(), true);
-        auto logger = std::make_shared<spdlog::logger>("InteractivePlants", std::move(sink));
+        auto logger = std::make_shared<spdlog::logger>("InteractiveFoliage", std::move(sink));
         logger->set_level(spdlog::level::info);
         logger->flush_on(spdlog::level::info);
         logger->set_pattern("[%H:%M:%S.%e] [%l] %v");
@@ -45,8 +45,8 @@ namespace
 }
 
 SKSEPluginInfo(
-    .Version = { 1, 0, 0, 0 },
-    .Name = "InteractivePlants",
+    .Version = { 1, 1, 0, 0 },
+    .Name = "InteractiveFoliage",
     .Author = "Saruzoru",
     .StructCompatibility = SKSE::StructCompatibility::Independent,
     .RuntimeCompatibility = SKSE::VersionIndependence::AddressLibrary
@@ -60,13 +60,18 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
     SKSE::Init(a_skse);
     InitLog();
     if (REL::Module::IsVR()) {
-        SKSE::log::error("Interactive Plants: Skyrim VR is not supported.");
+        SKSE::log::error("Interactive Foliage: Skyrim VR is not supported.");
         return false;
     }
-    SKSE::log::info("InteractivePlants 1.0.0 loaded, game {} [{}]", a_skse->RuntimeVersion().string(), REL::Module::IsAE() ? "AE" : "SE");
+    SKSE::log::info("InteractiveFoliage 1.1.0 loaded, game {} [{}]", a_skse->RuntimeVersion().string(), REL::Module::IsAE() ? "AE" : "SE");
+    // 1.0.0 was InteractivePlants.dll. With both installed every plant would be handled twice.
+    if (GetModuleHandleW(L"InteractivePlants.dll")) {
+        SKSE::log::error("InteractivePlants.dll (version 1.0.0) is still installed: delete it and InteractivePlants.ini. Not active.");
+        return true;
+    }
     IFol::LoadSettings();
     if (!IFol::GetSettings().enabled.load(std::memory_order_relaxed)) {
-        SKSE::log::info("Disabled in InteractivePlants.ini (can be enabled in SKSE Menu Framework)");
+        SKSE::log::info("Disabled in InteractiveFoliage.ini (can be enabled in SKSE Menu Framework)");
     }
     SKSE::GetMessagingInterface()->RegisterListener([](SKSE::MessagingInterface::Message* a_msg) {
         switch (a_msg->type) {

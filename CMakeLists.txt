@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(InteractivePlants VERSION 1.0.0 LANGUAGES CXX)
+project(InteractiveFoliage VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,7 +27,7 @@ set(COMMONLIB_ENABLE_IPO OFF CACHE BOOL "" FORCE)
 set(SKSE_SUPPORT_PATCH_SAFETY OFF CACHE BOOL "" FORCE)
 add_subdirectory("${IFOL_COMMONLIB_DIR}" CommonLib EXCLUDE_FROM_ALL)
 
-add_library(InteractivePlants SHARED
+add_library(InteractiveFoliage SHARED
   src/Settings.cpp
   src/Alpha.cpp
   src/Analysis.cpp
@@ -36,12 +36,12 @@ add_library(InteractivePlants SHARED
   src/Menu.cpp
   src/main.cpp
 )
-target_link_libraries(InteractivePlants PRIVATE CommonLibSSE::CommonLibSSE Shell32 Ole32)
-target_include_directories(InteractivePlants PRIVATE src)
-target_precompile_headers(InteractivePlants PRIVATE src/PCH.h)
-target_compile_definitions(InteractivePlants PRIVATE
+target_link_libraries(InteractiveFoliage PRIVATE CommonLibSSE::CommonLibSSE Shell32 Ole32)
+target_include_directories(InteractiveFoliage PRIVATE src)
+target_precompile_headers(InteractiveFoliage PRIVATE src/PCH.h)
+target_compile_definitions(InteractiveFoliage PRIVATE
   NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING)
 if(MSVC)
-  target_compile_options(InteractivePlants PRIVATE /W4 /permissive- /Zc:preprocessor /EHsc /MP)
-  target_link_options(InteractivePlants PRIVATE "/PDBALTPATH:InteractivePlants.pdb")
+  target_compile_options(InteractiveFoliage PRIVATE /W4 /permissive- /Zc:preprocessor /EHsc /MP)
+  target_link_options(InteractiveFoliage PRIVATE "/PDBALTPATH:InteractiveFoliage.pdb")
 endif()

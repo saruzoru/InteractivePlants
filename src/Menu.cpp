@@ -68,7 +68,7 @@ namespace IFol::Menu
             auto& st = Foliage::GetStatus();
             char  buf[320];
 
-            Separator("Interactive Plants");
+            Separator("Interactive Foliage");
             Checkbox("Enabled", cfg.enabled);
             Checkbox("Trees", cfg.trees);
             Checkbox("Bushes, ferns, flowers, hanging moss", cfg.plants);
@@ -99,7 +99,7 @@ namespace IFol::Menu
             if (g_ui.button("Stop test swing", ImVec2{ 0.0f, 0.0f })) {
                 cfg.debugBend.store(0.0f, std::memory_order_relaxed);
             }
-            if (g_ui.button("Save to InteractivePlants.ini", ImVec2{ 0.0f, 0.0f })) {
+            if (g_ui.button("Save to InteractiveFoliage.ini", ImVec2{ 0.0f, 0.0f })) {
                 if (auto* t = SKSE::GetTaskInterface()) {
                     t->AddTask([]() { SaveSettings(); });
                 }
@@ -142,7 +142,7 @@ namespace IFol::Menu
 
             Separator("Status");
             if (!st.hooked.load(std::memory_order_relaxed)) {
-                Text("Not active: hooks not installed (see InteractivePlants.log).");
+                Text("Not active: hooks not installed (see InteractiveFoliage.log).");
                 return;
             }
             std::snprintf(buf, sizeof(buf), "Actors: %u | Tracked: %u trees, %u plants, %u statics", st.actors.load(std::memory_order_relaxed),
@@ -168,7 +168,7 @@ namespace IFol::Menu
     {
         const HMODULE m = GetModuleHandleW(L"SKSEMenuFramework.dll");
         if (!m) {
-            SKSE::log::info("SKSE Menu Framework not found: settings only in InteractivePlants.ini");
+            SKSE::log::info("SKSE Menu Framework not found: settings only in InteractiveFoliage.ini");
             return;
         }
         using FnAddSectionItem = void (*)(const char*, void(__stdcall*)());
@@ -179,10 +179,10 @@ namespace IFol::Menu
         Resolve(m, "igSeparatorText", g_ui.separatorText);
         Resolve(m, "igInputText", g_ui.inputText);
         if (!ok) {
-            SKSE::log::warn("SKSE Menu Framework exports incomplete: settings only in InteractivePlants.ini");
+            SKSE::log::warn("SKSE Menu Framework exports incomplete: settings only in InteractiveFoliage.ini");
             return;
         }
-        addSection("Interactive Plants/Settings", &DrawPanel);
+        addSection("Interactive Foliage/Settings", &DrawPanel);
         SKSE::log::info("Settings page registered with SKSE Menu Framework");
     }
 }
