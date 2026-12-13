@@ -1208,13 +1208,17 @@ namespace IFol::Foliage
     void Install()
     {
         REL::Relocation<std::uintptr_t> playerVtbl{ RE::VTABLE_PlayerCharacter[0] };
-        g_origUpdate = reinterpret_cast<UpdateFn>(playerVtbl.write_vfunc(0xAD, &PlayerUpdateHook));
+        // slots as in CommonLibSSE-NG's Actor::Update (0xAD, VR 0xAF) and TESCameraState::Update (0x03, VR 0x04)
+        const bool        vr = REL::Module::IsVR();
+        const std::size_t updateSlot = vr ? 0xAF : 0xAD;
+        const std::size_t cameraSlot = vr ? 0x04 : 0x03;
+        g_origUpdate = reinterpret_cast<UpdateFn>(playerVtbl.write_vfunc(updateSlot, &PlayerUpdateHook));
 
         REL::Relocation<std::uintptr_t> freeCamVtbl{ RE::VTABLE_FreeCameraState[0] };
-        g_origFreeCamUpdate = reinterpret_cast<FreeCamUpdateFn>(freeCamVtbl.write_vfunc(0x03, &FreeCameraUpdateHook));
+        g_origFreeCamUpdate = reinterpret_cast<FreeCamUpdateFn>(freeCamVtbl.write_vfunc(cameraSlot, &FreeCameraUpdateHook));
 
         g_status.hooked.store(true, std::memory_order_relaxed);
-        SKSE::log::info("Hooks installed: PlayerCharacter::Update (0xAD), FreeCameraState::Update (0x03)");
+        SKSE::log::info("Hooks installed: PlayerCharacter::Update ({:#x}), FreeCameraState::Update ({:#x})", updateSlot, cameraSlot);
     }
 
     void Reset()

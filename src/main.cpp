@@ -59,11 +59,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
     }
     SKSE::Init(a_skse);
     InitLog();
-    if (REL::Module::IsVR()) {
-        SKSE::log::error("Interactive Foliage: Skyrim VR is not supported.");
-        return false;
-    }
-    SKSE::log::info("InteractiveFoliage 1.1.0 loaded, game {} [{}]", a_skse->RuntimeVersion().string(), REL::Module::IsAE() ? "AE" : "SE");
+    SKSE::log::info("InteractiveFoliage 1.1.0 loaded, game {} [{}]", a_skse->RuntimeVersion().string(), REL::Module::IsVR() ? "VR, untested" : (REL::Module::IsAE() ? "AE" : "SE"));
     // 1.0.0 was InteractivePlants.dll. With both installed every plant would be handled twice.
     if (GetModuleHandleW(L"InteractivePlants.dll")) {
         SKSE::log::error("InteractivePlants.dll (version 1.0.0) is still installed: delete it and InteractivePlants.ini. Not active.");

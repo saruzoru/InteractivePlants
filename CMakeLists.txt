@@ -5,7 +5,8 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
-# One DLL for SE 1.5.97, AE 1.6.318-1.6.1179 (Steam/GOG) and 1.7.x through Address Library; VR is not built.
+# One DLL for SE 1.5.97, AE 1.6.318-1.6.1179 (Steam/GOG) and 1.7.x through Address Library, and Skyrim VR 1.4.15
+# through VR Address Library. VR is built in but has never been run.
 set(IFOL_COMMONLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/extern/CommonLibSSE-NG" CACHE PATH "CommonLibSSE-NG checkout")
 
 if(MSVC)
@@ -22,7 +23,7 @@ endif()
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_SE ON CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_AE ON CACHE BOOL "" FORCE)
-set(ENABLE_SKYRIM_VR OFF CACHE BOOL "" FORCE)
+set(ENABLE_SKYRIM_VR ON CACHE BOOL "" FORCE)
 set(COMMONLIB_ENABLE_IPO OFF CACHE BOOL "" FORCE)
 set(SKSE_SUPPORT_PATCH_SAFETY OFF CACHE BOOL "" FORCE)
 add_subdirectory("${IFOL_COMMONLIB_DIR}" CommonLib EXCLUDE_FROM_ALL)

@@ -10,7 +10,7 @@ Menu Framework, in game (F1).
 Requirements: Visual Studio 2022 (C++ desktop workload), CMake 3.25+, Ninja, vcpkg packages for the
 `x64-windows-static-md` triplet: `spdlog`, `fmt`, `directxtk`, `directxmath`, `rapidcsv`.
 
-1. Clone [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) v16.7.0 into `extern/CommonLibSSE-NG`
+1. Clone with submodules (OpenVR, for the Skyrim VR part) [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) v16.7.0 into `extern/CommonLibSSE-NG`
    (or pass `-DIFOL_COMMONLIB_DIR=<path>`).
 2. From a VS x64 developer prompt:
 
