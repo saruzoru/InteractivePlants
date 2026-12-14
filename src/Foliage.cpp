@@ -186,7 +186,17 @@ namespace IFol::Foliage
         std::string g_lastPushModel;
         std::uint32_t g_blacklistSeen = 0;  // Blacklist::Generation() the tracked plants were checked against
 
+        // A plant's 3D after we let it go: held a few seconds (bDelayedRelease) so that, when the game has already
+        // unloaded it, it is not freed by our last reference in the same frame.
+        struct Held
+        {
+            std::vector<RE::NiPointer<RE::NiObject>> objects;
+            std::chrono::steady_clock::time_point    until;
+        };
+        constexpr auto kHoldTime = std::chrono::seconds(4);
+
         // main thread only
+        std::vector<Held>                               g_held;
         std::unordered_map<RE::FormID, Plant>           g_plants;
         std::unordered_map<RE::FormID, RE::NiAVObject*> g_skip;  // 3D that was looked at and has nothing to move
         float                                           g_rescanTimer = 0.0f;
@@ -233,6 +243,7 @@ namespace IFol::Foliage
             return std::ranges::any_of(a_list, [&](const std::string& s) { return !s.empty() && a_text.find(s) != std::string::npos; });
         }
 
+        // Every caller drops the plant right after this.
         void ReleasePlant(Plant& a_plant)
         {
             for (auto& p : a_plant.pieces) {
@@ -244,6 +255,66 @@ namespace IFol::Foliage
             }
             Pieces::RestoreAll(a_plant.shapes);
             a_plant.activeTop = 0;
+            if (GetSettings().delayedRelease.load(std::memory_order_relaxed)) {
+                Held held;
+                held.until = std::chrono::steady_clock::now() + kHoldTime;
+                held.objects.reserve(a_plant.shapes.size() * 2 + 2);
+                held.objects.emplace_back(a_plant.root.get());
+                held.objects.emplace_back(a_plant.switchNode.get());
+                for (const auto& s : a_plant.shapes) {
+                    held.objects.emplace_back(s.geom.get());
+                    held.objects.emplace_back(s.parent.get());
+                }
+                std::erase_if(held.objects, [](const RE::NiPointer<RE::NiObject>& o) { return !o; });
+                g_held.push_back(std::move(held));
+            }
+        }
+
+        // a_all: game load, everything goes now
+        void DrainHeld(bool a_all)
+        {
+            if (g_held.empty()) {
+                return;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            std::erase_if(g_held, [&](const Held& h) { return a_all || now >= h.until; });
+        }
+
+        // hand every piece back and drop every tracked plant; what was held stays held for its time
+        void ReleaseAll()
+        {
+            for (auto& [id, plant] : g_plants) {
+                ReleasePlant(plant);
+            }
+            g_plants.clear();
+            g_skip.clear();
+            g_activePieces = 0;
+            Grass::Forget();
+            Projectiles::Reset();
+            g_rescanTimer = 0.0f;
+            g_status.actors.store(0, std::memory_order_relaxed);
+            g_status.trees.store(0, std::memory_order_relaxed);
+            g_status.plants.store(0, std::memory_order_relaxed);
+            g_status.statics.store(0, std::memory_order_relaxed);
+            g_status.activePieces.store(0, std::memory_order_relaxed);
+            g_status.clones.store(0, std::memory_order_relaxed);
+        }
+
+        // bPauseWhileRiding: the player is on a horse or a dragon (CommonLib: an Interaction extra, not a mount itself)
+        bool RidingPaused(RE::PlayerCharacter* a_player)
+        {
+            const bool paused = a_player && GetSettings().pauseRiding.load(std::memory_order_relaxed) && a_player->IsOnMount();
+            if (paused != g_status.ridingPause.load(std::memory_order_relaxed)) {
+                g_status.ridingPause.store(paused, std::memory_order_relaxed);
+                if (GetSettings().debug.load(std::memory_order_relaxed)) {
+                    if (paused) {
+                        SKSE::log::info("Riding: everything at rest until the player gets off");
+                    } else {
+                        SKSE::log::info("Riding over: moving again");
+                    }
+                }
+            }
+            return paused;
         }
 
         // The largest mesh under a node, a few levels down.
@@ -1323,6 +1394,7 @@ namespace IFol::Foliage
                 ++it;
             }
             Pieces::EndFrame();
+            DrainHeld(false);
 
             g_status.actors.store(static_cast<std::uint32_t>(bodies), std::memory_order_relaxed);
             g_status.trees.store(trees, std::memory_order_relaxed);
@@ -1374,13 +1446,15 @@ namespace IFol::Foliage
                 return;
             }
             g_lastPlayerTickNs.store(NowNs(), std::memory_order_relaxed);
-            if (GetSettings().enabled.load(std::memory_order_relaxed)) {
+            if (GetSettings().enabled.load(std::memory_order_relaxed) && !RidingPaused(a_this)) {
                 Tick(a_this, a_delta, false);
             } else {
                 if (!g_plants.empty()) {
-                    Reset();
+                    ReleaseAll();
                 }
                 Grass::Tick(nullptr, 0, 0.0f, false);  // puts back what still leans, then does nothing
+                Pieces::EndFrame();                     // what was let go is still freed on time
+                DrainHeld(false);
             }
         }
 
@@ -1388,7 +1462,7 @@ namespace IFol::Foliage
         void FreeCameraUpdateHook(RE::FreeCameraState* a_this, RE::BSTSmartPointer<RE::TESCameraState>& a_nextState)
         {
             g_origFreeCamUpdate(a_this, a_nextState);
-            if (!GetSettings().enabled.load(std::memory_order_relaxed)) {
+            if (!GetSettings().enabled.load(std::memory_order_relaxed) || g_status.ridingPause.load(std::memory_order_relaxed)) {
                 return;
             }
             const auto now = NowNs();
@@ -1439,23 +1513,12 @@ namespace IFol::Foliage
 
     void Reset()
     {
-        for (auto& [id, plant] : g_plants) {
-            ReleasePlant(plant);
-        }
-        g_plants.clear();
-        g_skip.clear();
-        g_activePieces = 0;
-        Grass::Forget();
-        Projectiles::Reset();
-        g_rescanTimer = 0.0f;
+        ReleaseAll();
+        // a game load tears the old world down: nothing of it is held past this point
+        DrainHeld(true);
+        Pieces::DropHeld();
         g_lastPlayerTickNs.store(0, std::memory_order_relaxed);
         g_lastAnyTickNs.store(0, std::memory_order_relaxed);
-        g_status.actors.store(0, std::memory_order_relaxed);
-        g_status.trees.store(0, std::memory_order_relaxed);
-        g_status.plants.store(0, std::memory_order_relaxed);
-        g_status.statics.store(0, std::memory_order_relaxed);
-        g_status.activePieces.store(0, std::memory_order_relaxed);
-        g_status.clones.store(0, std::memory_order_relaxed);
         g_status.freeCamTick.store(false, std::memory_order_relaxed);
     }
 }

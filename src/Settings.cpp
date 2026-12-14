@@ -62,6 +62,7 @@ namespace IFol
             L"trees\\,plants\\,shrub,bush,fern,vine,ivy,moss,branch,flora,driftwood,deadtree,dead_tree,thicket,reed,cattail,sapling,roots,dirtcliff";
         constexpr const wchar_t* kExclude =
             L"architecture\\,clutter\\,furniture\\,effects\\,lod\\,_lod,rock,mountain,stump,cutlog,woodpile,mushroom,nest,templetree,ninedivine,web,grass";
+        constexpr const wchar_t* kGrassExclude = L"rock,stone,pebble";
 
         std::vector<std::string> ReadList(const wchar_t* key, const wchar_t* def)
         {
@@ -127,17 +128,23 @@ namespace IFol
         s.actorRadius.store(ReadFloat(L"fActorRadius", 22.0f, 5.0f, 80.0f));
         s.releaseDamping.store(ReadFloat(L"fReleaseDamping", 0.22f, 0.05f, 1.5f));
         s.scanRadius.store(ReadFloat(L"fScanRadius", 3000.0f, 500.0f, 8000.0f));
+        s.delayedRelease.store(ReadBool(L"bDelayedRelease", false));
+        s.pauseRiding.store(ReadBool(L"bPauseWhileRiding", false));
         s.debug.store(ReadBool(L"bDebugLog", false));
         s.include = ReadList(L"sIncludePaths", kInclude);
         s.exclude = ReadList(L"sExcludePaths", kExclude);
+        s.grassExclude = ReadList(L"sGrassExcludePaths", kGrassExclude);
+        for (auto& e : s.grassExclude) {
+            std::ranges::replace(e, '/', '\\');
+        }
         g_lastIniDebugBend = ReadFloat(L"fDebugBendDegrees", 0.0f, -60.0f, 60.0f);
         s.debugBend.store(g_lastIniDebugBend);
         SKSE::log::info(
             "Settings: enabled={} trees={} plants={} statics={} npcs={} (max {}) maxMovingPieces={} strandSegments={} cutFlatCards={} strandsPerCard={} strength={:.2f} (small plants x{:.2f}, hanging x{:.2f}, tree branches x{:.2f}) stiffness={:.2f} "
-            "actorRadius={:.0f} releaseDamping={:.2f} scanRadius={:.0f} include={} exclude={} debug={}",
+            "actorRadius={:.0f} releaseDamping={:.2f} scanRadius={:.0f} include={} exclude={} grassExclude={} delayedRelease={} pauseWhileRiding={} debug={}",
             s.enabled.load(), s.trees.load(), s.plants.load(), s.statics.load(), s.npcs.load(), s.maxNpcs.load(), s.maxPieces.load(),
             s.segments.load(), s.cutCards.load(), s.strands.load(), s.strength.load(), s.smallStrength.load(), s.hangStrength.load(), s.treeStrength.load(), s.stiffness.load(), s.actorRadius.load(), s.releaseDamping.load(), s.scanRadius.load(), s.include.size(),
-            s.exclude.size(), s.debug.load());
+            s.exclude.size(), s.grassExclude.size(), s.delayedRelease.load(), s.pauseRiding.load(), s.debug.load());
         Blacklist::Load();
     }
 
@@ -174,6 +181,8 @@ namespace IFol
         WriteFloat(L"fActorRadius", s.actorRadius.load(), 0);
         WriteFloat(L"fReleaseDamping", s.releaseDamping.load(), 2);
         WriteFloat(L"fScanRadius", s.scanRadius.load(), 0);
+        WriteBool(L"bDelayedRelease", s.delayedRelease.load());
+        WriteBool(L"bPauseWhileRiding", s.pauseRiding.load());
         WriteBool(L"bDebugLog", s.debug.load());
         SKSE::log::info("Settings saved to InteractiveFoliage.ini");
     }

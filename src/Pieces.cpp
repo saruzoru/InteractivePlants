@@ -49,6 +49,7 @@ namespace IFol::Pieces
         {
             RE::NiPointer<RE::BSTriShape> geom;
             std::shared_ptr<Model>        model;  // its index buffers and partition
+            std::uint32_t                 until{ 0 };  // g_frame before which it is kept even if nothing else holds it
         };
         std::vector<Parked> g_parked;
 
@@ -1160,8 +1161,11 @@ namespace IFol::Pieces
             if (c.geom->parent) {
                 c.geom->parent->DetachChild(c.geom.get());
             }
-            if (c.geom->GetRefCount() > 1 && a_model) {
-                g_parked.push_back({ std::move(c.geom), a_model });  // still draws from the model's buffers if drawn
+            // Held a few seconds (bDelayedRelease) or while something else still holds it: game code that kept a
+            // pointer to it for a frame or two then finds it alive, not memory the game has handed to something else.
+            const bool hold = GetSettings().delayedRelease.load(std::memory_order_relaxed);
+            if (a_model && (hold || c.geom->GetRefCount() > 1)) {
+                g_parked.push_back({ std::move(c.geom), a_model, g_frame + (hold ? kRetireFrames : 0u) });  // draws from the model's buffers if drawn
             }
             c.geom.reset();
             if (g_liveClones > 0) {
@@ -1222,7 +1226,7 @@ namespace IFol::Pieces
         }
         std::erase_if(g_retiredBuffers, [](const auto& a) { return g_frame - a.first > kRetireFrames; });
         std::erase_if(g_retiredPartitions, [](const auto& a) { return g_frame - a.first > kRetireFrames; });
-        std::erase_if(g_parked, [](const Parked& a) { return a.geom->GetRefCount() <= 1; });
+        std::erase_if(g_parked, [](const Parked& a) { return a.geom->GetRefCount() <= 1 && static_cast<std::int32_t>(g_frame - a.until) >= 0; });
         if ((g_frame & 1023u) != 0) {
             return;
         }
@@ -1237,6 +1241,11 @@ namespace IFol::Pieces
                 ++it;
             }
         }
+    }
+
+    void DropHeld()
+    {
+        std::erase_if(g_parked, [](const Parked& a) { return a.geom->GetRefCount() <= 1; });
     }
 
     std::uint32_t LiveClones() { return g_liveClones; }

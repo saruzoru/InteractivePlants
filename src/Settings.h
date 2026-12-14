@@ -39,6 +39,10 @@ namespace IFol
         std::atomic<float> actorRadius{ 22.0f };     // body radius of a human-sized actor (scaled by actor scale)
         std::atomic<float> releaseDamping{ 0.22f };  // damping ratio while swinging back (lower = more wobble)
         std::atomic<float> scanRadius{ 3000.0f };    // how far around the player plants and NPCs are looked for
+        // A copy of a piece that is let go, and a plant whose 3D the game has unloaded, are held a few seconds before
+        // our last reference goes, in case game code still points at them for a frame or two.
+        std::atomic<bool>  delayedRelease{ false };
+        std::atomic<bool>  pauseRiding{ false };  // nothing moves while the player rides (horse or dragon)
         std::atomic<bool>  debug{ false };
         std::atomic<float> debugBend{ 0.0f };  // test aid: swing every piece near the player this many degrees
 
@@ -46,6 +50,8 @@ namespace IFol
         // of 'exclude' is never touched, whatever its type.
         std::vector<std::string> include;
         std::vector<std::string> exclude;
+        // Grass whose mesh path contains one of these never leans (rocks placed as grass, for one).
+        std::vector<std::string> grassExclude;
     };
 
     Settings& GetSettings();

@@ -77,6 +77,7 @@ namespace IFol::Menu
             Checkbox("NPCs and creatures push too", cfg.npcs);
             SliderInt("NPCs counted (nearest)", cfg.maxNpcs, 0, 32);
             Checkbox("Player's weapon pushes during attacks", cfg.weapons);
+            Checkbox("Nothing moves while riding (horse or dragon)", cfg.pauseRiding);
 
             Separator("Motion");
             Slider("Bend amount", cfg.strength, 0.0f, 2.5f, "%.2f");
@@ -101,6 +102,14 @@ namespace IFol::Menu
             Slider("Grass reach beyond the body", cfg.grassReach, 5.0f, 100.0f, "%.0f");
             Slider("Grass swing-back speed", cfg.grassSpeed, 0.2f, 4.0f, "%.2f");
             Slider("Grass swing-back damping", cfg.grassDamping, 0.05f, 1.5f, "%.2f");
+            {
+                std::string list;
+                for (const auto& e : cfg.grassExclude) {
+                    list += (list.empty() ? "" : ", ") + e;
+                }
+                std::snprintf(buf, sizeof(buf), "Never leans, mesh path contains: %s (sGrassExcludePaths in the INI)", list.empty() ? "-" : list.c_str());
+                Text(buf);
+            }
 
             Separator("Performance");
             SliderInt("Moving pieces at once", cfg.maxPieces, 8, 600);
@@ -109,6 +118,7 @@ namespace IFol::Menu
             SliderInt("Strands a root or vine card is parted into (1 = off)", cfg.strands, 1, 8);
             Text("These three: for plants not seen yet in this session. Restart to apply to all.");
             Slider("Scan radius", cfg.scanRadius, 500.0f, 6000.0f, "%.0f");
+            Checkbox("Free released copies 4 s later, not at once", cfg.delayedRelease);
 
             Separator("Testing");
             Checkbox("Debug log", cfg.debug);
@@ -161,6 +171,9 @@ namespace IFol::Menu
             if (!st.hooked.load(std::memory_order_relaxed)) {
                 Text("Not active: hooks not installed (see InteractiveFoliage.log).");
                 return;
+            }
+            if (st.ridingPause.load(std::memory_order_relaxed)) {
+                Text("Paused: the player is riding.");
             }
             std::snprintf(buf, sizeof(buf), "Actors: %u | Tracked: %u trees, %u plants, %u statics", st.actors.load(std::memory_order_relaxed),
                 st.trees.load(std::memory_order_relaxed), st.plants.load(std::memory_order_relaxed), st.statics.load(std::memory_order_relaxed));

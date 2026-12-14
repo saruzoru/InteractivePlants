@@ -13,8 +13,11 @@
 // frame the rows of a touched group are copied, the leaning ones rewritten, and the copy sent to the buffer. When
 // the last clump of a group has swung back, the game's own rows are sent once and the group is left alone.
 //
-// Nothing here calls a game function. Everything read from the game is checked before use, and a read fault
-// switches the feature off for the session instead of taking the game down.
+// Grass whose mesh path holds an entry of sGrassExcludePaths (rocks placed as grass, for one) never leans. The game
+// functions called for that, both through CommonLibSSE-NG and only while the list is not empty: the read lock of
+// BGSGrassManager's map of grass records, and the form lookup of a record. Nothing else here calls the game.
+// Everything read from the game is checked before use, and a read fault switches the feature off for the session
+// instead of taking the game down.
 //
 // Skyrim VR: never run. CommonLibSSE-NG gives the VR places of everything read here (the shape's instance data, the
 // grass node's children). The rows themselves were only seen on AE, so in VR a group is used only when its rows hold a
@@ -99,6 +102,63 @@ namespace IFol::Grass
         // Skyrim VR: groups looked at / left alone, for one log line on the first frame with grass
         std::uint32_t g_vrLooked = 0, g_vrOdd = 0;
         bool          g_vrReported = false;
+
+        // ---- grass left alone by mesh path (sGrassExcludePaths) ----
+        // Each child of the grass node is the shape of one grass record in one patch: BGSGrassManager::grassTypeMap
+        // maps {record, patch} to it (the game's own RemoveCellGrass, AE 15375, detaches GrassType::typeShape from
+        // the grass node). The map is filled on other threads, so it is read under its own lock, and only on a frame
+        // that reads a new group.
+        std::unordered_map<const void*, RE::FormID> g_shapeType;    // shape -> grass record, as of g_shapeTypeFrame
+        std::uint32_t                               g_shapeTypeFrame = 0;
+        std::unordered_map<RE::FormID, bool>        g_typeExcluded;  // grass record -> on the list (for the session)
+        std::uint32_t                               g_statExcluded = 0;
+
+        void MapShapes(RE::BGSGrassManager* a_manager)
+        {
+            g_shapeType.clear();
+            g_shapeTypeFrame = g_frame;
+            RE::BSReadLockGuard lock(a_manager->grassTypeLock);
+            for (const auto& entry : a_manager->grassTypeMap) {
+                if (entry.second && entry.second->typeShape) {
+                    g_shapeType[entry.second->typeShape] = entry.first.formID;
+                }
+            }
+        }
+
+        // True: the grass this shape draws has a mesh path on sGrassExcludePaths.
+        bool Excluded(RE::BGSGrassManager* a_manager, const RE::BSMultiStreamInstanceTriShape* a_shape)
+        {
+            const auto& list = GetSettings().grassExclude;
+            if (list.empty()) {
+                return false;
+            }
+            if (g_shapeTypeFrame != g_frame) {  // shapes come and go with the cells: never trust an older map
+                MapShapes(a_manager);
+            }
+            const auto it = g_shapeType.find(a_shape);
+            if (it == g_shapeType.end()) {
+                return false;  // not in the game's map: leaned as before
+            }
+            const auto formID = it->second;
+            if (const auto known = g_typeExcluded.find(formID); known != g_typeExcluded.end()) {
+                return known->second;
+            }
+            std::string path;
+            if (const auto* grass = RE::TESForm::LookupByID<RE::TESGrass>(formID)) {
+                if (const char* model = grass->GetModel(); model) {
+                    path = model;
+                }
+            }
+            for (auto& c : path) {
+                c = c == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            }
+            const bool excluded = !path.empty() && std::ranges::any_of(list, [&](const std::string& e) { return path.find(e) != std::string::npos; });
+            g_typeExcluded[formID] = excluded;
+            if (excluded && GetSettings().debug.load(std::memory_order_relaxed)) {
+                SKSE::log::info("Grass {:08X} {}: never leans (sGrassExcludePaths)", formID, path);
+            }
+            return excluded;
+        }
 
         void BuildHalfTable()
         {
@@ -270,6 +330,7 @@ namespace IFol::Grass
                     continue;
                 }
                 const RE::NiPoint3 origin = shape->world.translate;
+                int                excluded = -1;  // asked once per shape, and only when one of its groups is new
                 for (auto* group : rd.instanceGroups) {
                     auto* vb = group ? group->vertexBuffer : nullptr;
                     if (!vb || !vb->buffer || !vb->m_data) {
@@ -289,6 +350,23 @@ namespace IFol::Grass
                     entry.key = group;
                     if (fresh || entry.vb != vb || entry.buffer != buffer || entry.data != data || entry.count != count ||
                         entry.firstRow != firstRow || entry.origin.x != origin.x || entry.origin.y != origin.y || entry.origin.z != origin.z) {
+                        if (excluded < 0) {
+                            excluded = Excluded(manager, shape) ? 1 : 0;
+                        }
+                        if (excluded) {
+                            // remembered as it is, so it is not looked at again until it changes
+                            DropClumps(entry);
+                            entry.vb = vb;
+                            entry.buffer = buffer;
+                            entry.data = data;
+                            entry.count = count;
+                            entry.firstRow = firstRow;
+                            entry.origin = origin;
+                            entry.usable = false;
+                            entry.seen = g_frame;
+                            ++g_statExcluded;
+                            continue;
+                        }
                         if (budget < count && !fresh) {
                             DropClumps(entry);  // stale and no time to read it again this frame
                             entry.usable = false;
@@ -658,9 +736,9 @@ namespace IFol::Grass
             g_loggedFirst = true;
             SKSE::log::info("Grass: on, {} groups found", g_live.size());
         }
-        SKSE::log::info("grass 5s: groups={} (indexed {}, rejected {}, no rotation {}) leaning now={} most={} uploads={} tick={:.0f}/{:.0f} us (mean/worst)",
-            g_live.size(), g_statIndexed, g_statRejected, g_statOdd, g_totalClumps, g_statMost, g_statUploads, g_statUs / g_statFrames, g_statWorstUs);
-        g_statUploads = g_statIndexed = g_statRejected = g_statFrames = g_statMost = g_statOdd = 0;
+        SKSE::log::info("grass 5s: groups={} (indexed {}, rejected {}, no rotation {}, excluded {}) leaning now={} most={} uploads={} tick={:.0f}/{:.0f} us (mean/worst)",
+            g_live.size(), g_statIndexed, g_statRejected, g_statOdd, g_statExcluded, g_totalClumps, g_statMost, g_statUploads, g_statUs / g_statFrames, g_statWorstUs);
+        g_statUploads = g_statIndexed = g_statRejected = g_statFrames = g_statMost = g_statOdd = g_statExcluded = 0;
         g_statUs = g_statWorstUs = 0.0;
     }
 }

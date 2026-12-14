@@ -8,6 +8,7 @@ namespace IFol::Foliage
     {
         std::atomic<bool>          hooked{ false };
         std::atomic<bool>          freeCamTick{ false };
+        std::atomic<bool>          ridingPause{ false };  // bPauseWhileRiding and the player is mounted
         std::atomic<std::uint32_t> actors{ 0 };
         std::atomic<std::uint32_t> trees{ 0 };
         std::atomic<std::uint32_t> plants{ 0 };

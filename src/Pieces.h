@@ -186,11 +186,13 @@ namespace IFol::Pieces
 
     // Call UpdateRest with the piece marked active first.
     bool MakeClones(Model& a_model, std::vector<ShapeInst>& a_shapes, std::uint32_t a_piece, std::vector<Clone>& a_out);
-    // A clone something else still refers to (a light's list) is parked with its model until it is let go.
+    // A clone something else still refers to (a light's list) is parked with its model until it is let go; with
+    // bDelayedRelease every clone is parked for at least kRetireFrames.
     void ReleaseClones(std::vector<Clone>& a_clones, const std::shared_ptr<Model>& a_model);
     void MoveClone(Clone& a_clone, const ShapeInst& a_shape, const Affine& a_worldMotion);
 
     void          EndFrame();      // frees buffers retired some frames ago, parked clones and models not used for minutes
+    void          DropHeld();      // game load: parked clones nothing else holds go now, not after their delay
     std::uint32_t LiveClones();
     std::uint32_t ParkedClones();
     std::uint32_t ModelCount();
