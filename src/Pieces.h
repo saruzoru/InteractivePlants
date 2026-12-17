@@ -131,6 +131,7 @@ namespace IFol::Pieces
 
         std::atomic<State>                   state{ State::kPending };
         std::string                          path;
+        bool                                 nirnroot{ false };
         bool                                 grown{ true };  // a tree or a plant, not a plain static
         std::vector<ShapeInfo>               shapes;
         std::vector<Unit>                    units;
@@ -179,7 +180,7 @@ namespace IFol::Pieces
 
     // The model for these shapes; a new one is read here and analysed on the worker thread. Null: not usable.
     // a_grown: a tree or a plant, not a plain static (see Analysis::Params::grown).
-    std::shared_ptr<Model> FindModel(RE::NiAVObject* a_root, const std::vector<RE::BSTriShape*>& a_shapes, const std::string& a_path, bool a_grown);
+    std::shared_ptr<Model> FindModel(RE::NiAVObject* a_root, const std::vector<RE::BSTriShape*>& a_shapes, const std::string& a_path, bool a_grown, bool a_nirnroot);
 
     bool ShapesCurrent(const Model& a_model, const std::vector<ShapeInst>& a_shapes);
     // Makes the plant's shapes draw everything except the active pieces (restores a shape no active piece uses).

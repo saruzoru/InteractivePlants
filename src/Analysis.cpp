@@ -766,6 +766,49 @@ namespace IFol::Analysis
         }
     }
 
+    float IvyTravel(const Piece& piece)
+    {
+        // Maximum shear (radians). Keep trailing ends within 32 model units
+        // of rest, including at the highest bend setting.
+        return std::min(1.4f, 32.0f / std::max(piece.reach, 1.0f));
+    }
+
+    void LimitIvy(const Piece& piece, V3& turn, V3& velocity)
+    {
+        const float cap = IvyTravel(piece);
+        if (const float len = Len(turn); len > cap) {
+            const auto dir = turn * (1.0f / len);
+            turn = dir * cap;
+            velocity = velocity - dir * std::max(0.0f, Dot(dir, velocity));
+        }
+        // Slide along the face. At a corner the nearest legal turn lies on
+        // the new boundary, between its intersections with earlier limits.
+        const auto wanted = turn;
+        for (const auto& plane : piece.limits) {
+            const auto n = plane.outward;
+            if (Dot(turn, n) >= -plane.room) {
+                continue;
+            }
+            const V3 edge{ -n.y, n.x, 0 };
+            const auto base = n * -plane.room;
+            float lo = -cap, hi = cap;
+            for (const auto& prev : piece.limits) {
+                if (&prev == &plane) {
+                    break;
+                }
+                const float a = Dot(edge, prev.outward);
+                const float b = -prev.room - Dot(base, prev.outward);
+                if (a > 1e-6f) {
+                    lo = std::max(lo, b / a);
+                } else if (a < -1e-6f) {
+                    hi = std::min(hi, b / a);
+                }
+            }
+            turn = lo <= hi ? base + edge * std::clamp(Dot(wanted, edge), lo, hi) : V3{};
+            velocity = velocity - n * std::min(0.0f, Dot(velocity, n));
+        }
+    }
+
     Result Analyse(const std::vector<Source>& a_sources, const Params& a_params)
     {
         const auto t0 = std::chrono::steady_clock::now();
@@ -810,6 +853,14 @@ namespace IFol::Analysis
                 std::vector<std::uint32_t> map(s.pos.size(), kNoComp);
                 auto weldOf = [&](std::uint16_t a_i) {
                     if (map[a_i] != kNoComp) {
+                        return map[a_i];
+                    }
+                    // Nirnroot blades meet the crown at coincident but separate indices.
+                    if (a_params.nirnroot) {
+                        map[a_i] = static_cast<std::uint32_t>(wpos.size());
+                        wpos.push_back(s.pos[a_i]);
+                        wHasWind.push_back(hasWind);
+                        wFixed.push_back(hasWind && s.wind[a_i] <= a_params.fixedAlpha);
                         return map[a_i];
                     }
                     const V3&           p = s.pos[a_i];
@@ -861,6 +912,79 @@ namespace IFol::Analysis
             return res;
         }
         const auto nv = static_cast<std::uint32_t>(wpos.size());
+
+        // Keep the crown and the underground fingers on the original shape.
+        // A blade is one indexed island that rises from the crown. Wind paint
+        // distinguishes the fixed stub on vanilla meshes. Some replacers have
+        // uniform alpha, so also check where the island starts and ends.
+        if (a_params.nirnroot) {
+            Dsu links(nv);
+            for (const auto& t : tris) {
+                links.Union(t.v[0], t.v[1]);
+                links.Union(t.v[0], t.v[2]);
+            }
+            std::vector<std::vector<std::uint32_t>> islands(nv);
+            for (std::uint32_t i = 0; i < tris.size(); ++i) {
+                islands[links.Find(tris[i].v[0])].push_back(i);
+            }
+            for (const auto& v : wpos) {
+                res.zmin = std::min(res.zmin, v.z);
+                res.zmax = std::max(res.zmax, v.z);
+            }
+            std::vector<bool> seen(nv);
+            for (const auto& island : islands) {
+                if (island.empty()) {
+                    continue;
+                }
+                ++res.islands;
+                std::vector<V3> verts;
+                bool free = false;
+                V3 lo{ 1e9f, 1e9f, 1e9f }, hi{ -1e9f, -1e9f, -1e9f };
+                for (auto i : island) {
+                    for (auto v : tris[i].v) {
+                        if (seen[v]) {
+                            continue;
+                        }
+                        seen[v] = true;
+                        free |= !wFixed[v];
+                        const auto& q = wpos[v];
+                        verts.push_back(q);
+                        lo = { std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z) };
+                        hi = { std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z) };
+                    }
+                }
+                if (!tris[island.front()].card || !free || lo.z < -0.12f * res.zmax ||
+                    hi.z - lo.z < 0.25f * res.zmax || hi.z <= lo.z || res.pieces.size() >= std::min(32767u, a_params.maxPieces)) {
+                    ++res.rigidIslands;
+                    res.rigidTris += static_cast<std::uint32_t>(island.size());
+                    continue;
+                }
+                Piece p;
+                p.shear = true;
+                p.axis = { 0, 0, 1 };
+                p.zmin = lo.z;
+                p.reach = hi.z - lo.z;
+                p.boundCenter = p.treeBoundCenter = (lo + hi) * 0.5f;
+                p.pivot = *std::min_element(verts.begin(), verts.end(), [](auto a, auto b) { return a.z < b.z; });
+                for (const auto& v : verts) {
+                    p.length = std::max(p.length, Dist(v, p.pivot));
+                    p.boundRadius = std::max(p.boundRadius, Dist(v, p.boundCenter));
+                }
+                p.treeBoundRadius = p.boundRadius;
+                const auto count = std::min<std::size_t>(verts.size(), a_params.maxSamples);
+                for (std::size_t j = 0; j < count; ++j) {
+                    p.samples.push_back(verts[j * verts.size() / count]);
+                }
+                for (auto i : island) {
+                    res.pieceOfTri[tris[i].src][tris[i].local] = static_cast<std::int16_t>(res.pieces.size());
+                }
+                p.triCount = static_cast<std::uint32_t>(island.size());
+                res.pieceTris += p.triCount;
+                res.pieces.push_back(std::move(p));
+            }
+            res.millis = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            return res;
+        }
 
         // ---- 2. islands ----
         Dsu dsu(nv);
@@ -2258,10 +2382,11 @@ namespace IFol::Analysis
         struct Wall
         {
             V3 a, b, c, n, lo, hi;
+            std::uint16_t source;
         };
         std::vector<Wall> wall;  // the model's own solid surface: what is neither a card nor part of a piece
         // how far a point is from that surface (a_limit: farther than this is not looked for)
-        auto wallDistance = [&](const V3& a_point, float a_limit) {
+        auto wallDistance = [&](const V3& a_point, float a_limit, const Wall** nearest = nullptr) {
             float best = a_limit;
             for (const auto& w : wall) {
                 if (w.lo.x > a_point.x + best || w.hi.x < a_point.x - best || w.lo.y > a_point.y + best || w.hi.y < a_point.y - best ||
@@ -2285,7 +2410,12 @@ namespace IFol::Analysis
                         dist = std::min(dist, Len(a_point - (c[k] + e * f)));
                     }
                 }
-                best = std::min(best, dist);
+                if (dist < best) {
+                    best = dist;
+                    if (nearest) {
+                        *nearest = &w;
+                    }
+                }
             }
             return best;
         };
@@ -2294,7 +2424,7 @@ namespace IFol::Analysis
                 if (t.card || res.pieceOfTri[t.src][t.local] >= 0) {
                     continue;
                 }
-                Wall        w{ wpos[t.v[0]], wpos[t.v[1]], wpos[t.v[2]], {}, {}, {} };
+                Wall        w{ wpos[t.v[0]], wpos[t.v[1]], wpos[t.v[2]], {}, {}, {}, t.src };
                 const V3    n = Cross(w.b - w.a, w.c - w.a);
                 const float l = Len(n);
                 if (l < 1e-4f) {
@@ -3684,6 +3814,29 @@ namespace IFol::Analysis
             const auto used = static_cast<std::uint32_t>(std::count_if(res.pieces.begin(), res.pieces.end(),
                 [](const Piece& p) { return p.parent < 0; }));
             const auto limit = a_params.maxPieces - std::min(used, a_params.maxPieces);
+            // Fixed parts of the root tubes helped locate the hinges, but
+            // their many opposing faces are not the cliff behind the ivy.
+            std::vector<bool> moving(res.pieceOfTri.size());
+            for (std::size_t i = 0; i < moving.size(); ++i) {
+                const auto& ids = res.pieceOfTri[i];
+                moving[i] = std::any_of(ids.begin(), ids.end(), [](auto id) { return id >= 0; });
+            }
+            std::erase_if(wall, [&](const Wall& w) { return moving[w.source]; });
+
+            // The original hanging roots can share a cliff with the ivy.
+            // Cache nearby support planes once, after the last strand split.
+            for (auto& root : res.pieces) {
+                for (const auto& q : root.samples) {
+                    const Wall* nearFace = nullptr;
+                    wallDistance(q, 96.0f, &nearFace);
+                    if (nearFace) {
+                        const float gap = Dot(q - nearFace->a, nearFace->n);
+                        if (gap > 0.1f) {
+                            root.rock.push_back({ q, nearFace->n, gap * 0.95f });
+                        }
+                    }
+                }
+            }
             auto groups = IvyGroups(ivy, wpos, a_sources, limit, res);
             const auto start = static_cast<std::uint32_t>(tris.size());
             tris.insert(tris.end(), ivy.begin(), ivy.end());
@@ -3696,8 +3849,9 @@ namespace IFol::Analysis
                     i += start;
                     const auto& t = tris[i];
                     res.pieceOfTri[t.src][t.local] = static_cast<std::int16_t>(res.pieces.size());
-                    for (const auto v : t.v) {
-                        const V3& p = wpos[v];
+                    const auto& source = a_sources[t.src];
+                    for (int k = 0; k < 3; ++k) {
+                        const V3& p = source.pos[source.idx[t.local * 3 + k]];
                         lo = { std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z) };
                         hi = { std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z) };
                     }
@@ -3709,6 +3863,50 @@ namespace IFol::Analysis
                 p.zmin = lo.z;
                 p.reach = hi.z - lo.z;
                 finish(p, group, nullptr, false);
+
+                // A vertex h below the anchor travels h * (turn x axis).
+                // Bound that displacement against each reachable rock face.
+                // The motion is affine, so the three corners bound the whole
+                // triangle. A stem already touching the rock may slide out.
+                const float cap = IvyTravel(p), travel = cap * p.reach;
+                for (const auto& w : wall) {
+                    if (w.hi.z < lo.z || w.lo.z > hi.z || w.hi.x < lo.x - travel || w.lo.x > hi.x + travel ||
+                        w.hi.y < lo.y - travel || w.lo.y > hi.y + travel) {
+                        continue;
+                    }
+                    const V3 dir = Cross(p.axis, w.n);
+                    const float len = Len(dir);
+                    if (len < 1e-4f) {
+                        continue;
+                    }
+                    float room = cap;
+                    for (auto i : group) {
+                        const auto& t = tris[i];
+                        const auto& source = a_sources[t.src];
+                        const auto* idx = &source.idx[t.local * 3];
+                        const auto &a = source.pos[idx[0]], &b = source.pos[idx[1]], &c = source.pos[idx[2]];
+                        const float bottom = std::min({ a.z, b.z, c.z });
+                        const float reach = (hi.z - bottom) * cap;
+                        if (bottom > w.hi.z || std::max({ a.z, b.z, c.z }) < w.lo.z ||
+                            std::min({ a.x, b.x, c.x }) > w.hi.x + reach || std::max({ a.x, b.x, c.x }) < w.lo.x - reach ||
+                            std::min({ a.y, b.y, c.y }) > w.hi.y + reach || std::max({ a.y, b.y, c.y }) < w.lo.y - reach) {
+                            continue;
+                        }
+                        for (int k = 0; k < 3; ++k) {
+                            const auto& q = source.pos[idx[k]];
+                            const float h = hi.z - q.z, gap = Dot(q - w.a, w.n);
+                            if (h > 1e-4f && gap >= -1.0f) {
+                                room = std::min(room, std::max(0.0f, gap - 0.5f) / (len * h));
+                            }
+                        }
+                        if (room == 0.0f) {
+                            break;
+                        }
+                    }
+                    if (room < cap) {
+                        p.limits.push_back({ dir * (1.0f / len), room });
+                    }
+                }
                 res.pieces.push_back(std::move(p));
                 res.pieceTris += static_cast<std::uint32_t>(group.size());
                 ++res.hinged;

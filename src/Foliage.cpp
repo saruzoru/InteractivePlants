@@ -158,6 +158,7 @@ namespace IFol::Foliage
             bool                       blocked{ false };  // could not be drawn on its own: left alone on this plant
             bool                       contact{ false };
             bool                       locked{ false };   // wholly inside the ceiling: does not turn
+            float                      rockScale{ 1.0f };
             Affine                     motion;  // model space, with the parent's motion
             std::vector<Pieces::Clone> clones;
         };
@@ -582,7 +583,8 @@ namespace IFol::Foliage
                 std::vector<RE::BSTriShape*> shapes;
                 RE::NiSwitchNode*            switchNode = nullptr;
                 Pieces::CollectShapes(root, shapes, switchNode);
-                auto model = Pieces::FindModel(root, shapes, path, category != Category::kStatic);
+                const bool nirnroot = formType == RE::FormType::Activator && Rules::IsNirnroot(base->GetFormID());
+                auto model = Pieces::FindModel(root, shapes, path, category != Category::kStatic, nirnroot);
                 if (!model || model->state.load(std::memory_order_acquire) == Pieces::Model::State::kEmpty) {
                     g_skip[formID] = root;
                     continue;
@@ -599,7 +601,7 @@ namespace IFol::Foliage
                 plant.switchIndex = switchNode ? Pieces::SwitchIndex(switchNode) : -1;
                 plant.model = std::move(model);
                 plant.category = category;
-                plant.nirnroot = formType == RE::FormType::Activator;
+                plant.nirnroot = nirnroot;
                 plant.shapes.resize(shapes.size());
                 for (std::size_t i = 0; i < shapes.size(); ++i) {
                     plant.shapes[i].geom.reset(shapes[i]);
@@ -1024,6 +1026,7 @@ namespace IFol::Foliage
                     continue;
                 }
                 st.motion = PieceMotion(defs[i], st.theta, st.pivot);
+                st.rockScale = 1.0f;
                 st.tilt = st.theta;
                 if (defs[i].parent >= 0) {
                     st.motion = Pieces::Compose(a_plant.pieces[defs[i].parent].motion, st.motion);
@@ -1306,6 +1309,13 @@ namespace IFol::Foliage
                     st.theta = dir * maxAngle;
                     st.omega -= dir * std::max(0.0f, Dot(st.omega, dir));
                 }
+                // Apply the same stop to actor pushes, spells and spring recoil.
+                if (def.cliffIvy) {
+                    Analysis::V3 turn{ st.theta.x, st.theta.y, 0 }, velocity{ st.omega.x, st.omega.y, 0 };
+                    Analysis::LimitIvy(def, turn, velocity);
+                    st.theta = V(turn);
+                    st.omega = V(velocity);
+                }
                 st.deltaOmega = st.omega - before;
                 st.contact = contact;
             }
@@ -1319,6 +1329,34 @@ namespace IFol::Foliage
                 st.motion = PieceMotion(defs[i], st.theta, st.pivot);
                 if (defs[i].parent >= 0) {
                     st.motion = Pieces::Compose(a_plant.pieces[defs[i].parent].motion, st.motion);
+                }
+                if (!defs[i].rock.empty()) {
+                    auto& scaleToRock = a_plant.pieces[model.topOf[i]].rockScale;
+                    for (const auto& hit : defs[i].rock) {
+                        const Vec q = V(hit.point);
+                        const float inward = Dot(q - Xf(st.motion, q), V(hit.normal));
+                        if (inward > hit.gap) {
+                            scaleToRock = std::min(scaleToRock, hit.gap / inward);
+                        }
+                    }
+                }
+            }
+            // Limit the entire root together so adjacent segments stay joined.
+            for (std::uint32_t i = 0; i < defs.size(); ++i) {
+                auto& st = a_plant.pieces[i];
+                if (!st.active) {
+                    continue;
+                }
+                const float fraction = a_plant.pieces[model.topOf[i]].rockScale;
+                if (fraction < 1.0f) {
+                    for (int row = 0; row < 3; ++row) {
+                        for (int col = 0; col < 3; ++col) {
+                            const float identity = row == col ? 1.0f : 0.0f;
+                            auto& elem = st.motion.a.entry[row][col];
+                            elem = identity + fraction * (elem - identity);
+                        }
+                    }
+                    st.motion.b = st.motion.b * fraction;
                 }
                 const Affine world = Pieces::ToWorld(st.motion, rw);
                 for (auto& clone : st.clones) {

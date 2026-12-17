@@ -316,6 +316,7 @@ namespace IFol::Pieces
             params.segments = static_cast<std::uint32_t>(std::clamp(GetSettings().segments.load(std::memory_order_relaxed), 1, 12));
             params.segmentMin = Analysis::SegmentMinFor(params.segments);
             params.grown = a_model.grown;
+            params.nirnroot = a_model.nirnroot;
             params.subdivide = GetSettings().cutCards.load(std::memory_order_relaxed) ? 1 : 0;
             params.strands = std::clamp(GetSettings().strands.load(std::memory_order_relaxed), 1, 8);
             a_model.result = Analysis::Analyse(a_model.sources, params);
@@ -832,13 +833,18 @@ namespace IFol::Pieces
         }
     }
 
-    std::shared_ptr<Model> FindModel(RE::NiAVObject* a_root, const std::vector<RE::BSTriShape*>& a_shapes, const std::string& a_path, bool a_grown)
+    std::shared_ptr<Model> FindModel(RE::NiAVObject* a_root, const std::vector<RE::BSTriShape*>& a_shapes, const std::string& a_path, bool a_grown, bool a_nirnroot)
     {
         if (!a_root || a_shapes.empty() || a_shapes.size() > 64) {
             return nullptr;
         }
         std::vector<const void*> key;
-        key.reserve(a_shapes.size());
+        // A replacer can share geometry with a regular plant. Keep their split rules separate.
+        static const char nirnrootKey = 0;
+        key.reserve(a_shapes.size() + 1);
+        if (a_nirnroot) {
+            key.push_back(&nirnrootKey);
+        }
         for (auto* s : a_shapes) {
             key.push_back(IdentityOf(s));
         }
@@ -849,6 +855,7 @@ namespace IFol::Pieces
         auto model = std::make_shared<Model>();
         model->path = a_path;
         model->grown = a_grown;
+        model->nirnroot = a_nirnroot;
         model->lastUsedFrame = g_frame;
         if (!ReadModel(a_root, a_shapes, *model)) {
             return nullptr;  // not remembered: its buffers are not kept, so its pointers may be reused

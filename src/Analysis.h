@@ -88,6 +88,7 @@ namespace IFol::Analysis
         bool  solidTubes{ true };     // alpha tested geometry that encloses a volume is wood, not a leaf card
         bool  hinge{ true };          // a piece that comes out of the model's own rock or soil hinges on that surface
         bool  groundCover{ true };    // a card lying flat on the ground shears about the ground instead of swinging
+        bool  nirnroot{ false };      // living regular or crimson Nirnroot
         bool  grown{ true };          // a tree or a plant: its boughs enter a trunk and keep turning about a point.
                                       // false for a plain static (cliff, wall, rock with roots or vines on it)
         // 0: off. 1: a flat card that hangs or hinges, too coarse to make segments of, is cut across at the segment
@@ -115,6 +116,11 @@ namespace IFol::Analysis
         kWood = 2    // slender opaque geometry
     };
 
+    // Ivy shears horizontally. Each nearby rock face bounds one component
+    // of the turn. Jointed roots instead need a test on the composed motion.
+    struct TurnLimit { V3 outward; float room; };
+    struct RockContact { V3 point, normal; float gap; };
+
     struct Piece
     {
         std::int32_t    parent{ -1 };  // index of the piece this one sits on, -1: on the rigid core or the ground
@@ -123,6 +129,8 @@ namespace IFol::Analysis
         bool            chain{ false };  // a further segment of the strand its parent is part of
         bool            hinged{ false }; // comes out of the model's own rock or soil and hinges on that surface (its segments too)
         bool            cliffIvy{ false };
+        std::vector<TurnLimit>   limits;
+        std::vector<RockContact> rock;
         V3              pivot;           // where it joins its support
         V3              axis;            // unit vector from the pivot towards the free end
         float           length{ 0.0f };  // pivot to the farthest own vertex
@@ -140,6 +148,9 @@ namespace IFol::Analysis
         std::uint32_t   triCount{ 0 };
         std::int32_t    card{ -1 };  // parted lengthwise (step 8c): a number its card's pieces share, else -1
     };
+
+    float IvyTravel(const Piece& piece);
+    void LimitIvy(const Piece& piece, V3& turn, V3& velocity);
 
     struct Result
     {
