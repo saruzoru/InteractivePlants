@@ -3,7 +3,7 @@
 //
 // Grass leans away from actors. Off unless bGrass=1.
 //
-// The game draws grass in batches: the children of BGSGrassManager's node are BSMultiStreamInstanceTriShapes, each
+// The game draws grass in batches: under BGSGrassManager's node are BSMultiStreamInstanceTriShapes, each
 // with groups of clumps, and each group owns one vertex buffer with a 32-byte row per clump (16 half floats:
 // position, colour, a 3x3 matrix, a scale). The game keeps a copy of the rows in memory (VertexBuffer::m_data) and
 // the D3D buffer is a plain default-usage one. Measured on AE 1.6.1170 with a throwaway probe build.
@@ -22,9 +22,10 @@
 // Skyrim VR: never run. CommonLibSSE-NG gives the VR places of everything read here (the shape's instance data, the
 // grass node's children). The rows themselves were only seen on AE, so in VR a group is used only when its rows hold a
 // rotation as they do there (RowsAreRotations), checked before its D3D buffer is touched; any other group is left
-// alone. SE/AE count that check for the log and use every group as before.
+// alone. On SE/AE cached groups with an unset row size must also pass the rotation check.
 #include "Grass.h"
 
+#include "InteractionRules.h"
 #include "Settings.h"
 
 #include <d3d11.h>
@@ -35,8 +36,8 @@ namespace IFol::Grass
 {
     namespace
     {
-        constexpr std::uint32_t kRowWords = 16;
-        constexpr std::uint32_t kRowBytes = 32;
+        using Rules::kRowWords;
+        using Rules::kMaxGroupRows;
         constexpr float         kMid = 14.0f;            // height above a clump's base that is measured against the body
         constexpr float         kMaxLean = 0.6f;         // rad at lean amount 1
         constexpr float         kLeanLimit = 1.4f;       // rad, whatever the setting
@@ -44,7 +45,6 @@ namespace IFol::Grass
         constexpr float         kReleaseHz = 2.2f;       // swing-back frequency at swing speed 1
         constexpr std::uint32_t kMaxClumps = 3000;       // leaning at one time
         constexpr std::uint32_t kIndexBudget = 40000;    // rows looked at per frame when new groups appear
-        constexpr std::uint32_t kMaxGroupRows = 20000;
         constexpr std::size_t   kMaxPushers = 24;
 
         struct Clump
@@ -64,6 +64,8 @@ namespace IFol::Grass
             ::ID3D11Buffer*      buffer{ nullptr };
             const std::uint16_t* data{ nullptr };
             std::uint32_t        count{ 0 };
+            std::uint32_t        words{ 0 };
+            const void*          owner{ nullptr };
             std::uint64_t        firstRow{ 0 };
             RE::NiPoint3         origin;  // the shape's world position the box was made with
 
@@ -96,6 +98,7 @@ namespace IFol::Grass
         // 5 s stats
         std::uint32_t g_statUploads = 0, g_statIndexed = 0, g_statRejected = 0, g_statFrames = 0, g_statMost = 0;
         std::uint32_t g_statOdd = 0;  // groups whose rows hold no rotation
+        std::uint32_t g_statCached = 0;  // accepted groups with unset instanceSize
         double        g_statUs = 0.0, g_statWorstUs = 0.0;
         bool          g_loggedFirst = false;
 
@@ -225,18 +228,8 @@ namespace IFol::Grass
             const std::uint32_t step = a_count / n;
             for (std::uint32_t k = 0; k < n; ++k) {
                 const std::uint16_t* row = a_data + static_cast<std::size_t>(k) * step * kRowWords;
-                const float          m[3][3] = {
-                    { g_half[row[4]], g_half[row[5]], g_half[row[6]] },
-                    { g_half[row[8]], g_half[row[9]], g_half[row[10]] },
-                    { g_half[row[12]], g_half[row[7]], g_half[row[11]] },
-                };
-                for (int i = 0; i < 3; ++i) {
-                    for (int j = i; j < 3; ++j) {
-                        const float d = m[i][0] * m[j][0] + m[i][1] * m[j][1] + m[i][2] * m[j][2];
-                        if (std::abs(d - (i == j ? 1.0f : 0.0f)) > 0.1f) {
-                            return false;
-                        }
-                    }
+                if (!Rules::Rotation(row, g_half.data())) {
+                    return false;
                 }
             }
             return true;
@@ -274,24 +267,31 @@ namespace IFol::Grass
             a_group.origin = a_origin;
             a_group.usable = false;
 
-            const bool rotations = RowsAreRotations(a_data, a_count);
-            if (!rotations) {
-                ++g_statOdd;
-            }
-            if (REL::Module::IsVR()) {
+            const bool vr = REL::Module::IsVR();
+            // On VR test the row signature before calling through the unverified D3D pointer.
+            if (vr) {
                 ++g_vrLooked;
-                if (!rotations) {
+                if (!RowsAreRotations(a_data, a_count)) {
                     ++g_vrOdd;
+                    ++g_statOdd;
                     ++g_statRejected;
                     return;
                 }
             }
-
             D3D11_BUFFER_DESC desc{};
             a_buffer->GetDesc(&desc);
-            if (desc.ByteWidth != a_count * kRowBytes || desc.Usage != D3D11_USAGE_DEFAULT || !(desc.BindFlags & D3D11_BIND_VERTEX_BUFFER)) {
+            if (!Rules::GrassLayout(a_group.words, a_count, desc.ByteWidth) ||
+                desc.Usage != D3D11_USAGE_DEFAULT || !(desc.BindFlags & D3D11_BIND_VERTEX_BUFFER)) {
                 ++g_statRejected;
                 return;
+            }
+            const bool rotations = vr || RowsAreRotations(a_data, a_count);
+            if (!rotations) {
+                ++g_statOdd;
+                if (a_group.words == 0) {
+                    ++g_statRejected;
+                    return;
+                }
             }
             float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
             for (std::uint32_t i = 0; i < a_count; ++i) {
@@ -309,6 +309,7 @@ namespace IFol::Grass
             }
             a_group.usable = true;
             ++g_statIndexed;
+            g_statCached += a_group.words == 0 ? 1u : 0u;
         }
 
         // Finds the groups the game holds this frame. False: there is no grass to look at.
@@ -320,14 +321,14 @@ namespace IFol::Grass
                 return false;
             }
             std::uint32_t budget = kIndexBudget;
-            for (auto& child : node->GetChildren()) {
-                auto* shape = child ? netimmerse_cast<RE::BSMultiStreamInstanceTriShape*>(child.get()) : nullptr;
+            Rules::VisitGrass(node, [&](RE::NiAVObject* child) {
+                auto* shape = netimmerse_cast<RE::BSMultiStreamInstanceTriShape*>(child);
                 if (!shape) {
-                    continue;
+                    return;
                 }
                 auto& rd = shape->GetMultiStreamTrishapeRuntimeData();
-                if (rd.instanceSize != kRowWords || rd.instanceGroups.size() > 8192 || !PlainOffset(shape->world)) {
-                    continue;
+                if ((rd.instanceSize != 0 && rd.instanceSize != kRowWords) || rd.instanceGroups.size() > 8192 || !PlainOffset(shape->world)) {
+                    return;
                 }
                 const RE::NiPoint3 origin = shape->world.translate;
                 int                excluded = -1;  // asked once per shape, and only when one of its groups is new
@@ -348,8 +349,13 @@ namespace IFol::Grass
                     auto [it, fresh] = g_groups.try_emplace(group);
                     auto& entry = it->second;
                     entry.key = group;
-                    if (fresh || entry.vb != vb || entry.buffer != buffer || entry.data != data || entry.count != count ||
+                    if (!fresh && entry.seen == g_frame) {
+                        continue;
+                    }
+                    if (fresh || entry.owner != shape || entry.words != rd.instanceSize || entry.vb != vb || entry.buffer != buffer || entry.data != data || entry.count != count ||
                         entry.firstRow != firstRow || entry.origin.x != origin.x || entry.origin.y != origin.y || entry.origin.z != origin.z) {
+                        entry.owner = shape;
+                        entry.words = rd.instanceSize;
                         if (excluded < 0) {
                             excluded = Excluded(manager, shape) ? 1 : 0;
                         }
@@ -385,7 +391,7 @@ namespace IFol::Grass
                         g_live.push_back(&entry);
                     }
                 }
-            }
+            });
             return true;
         }
 
@@ -736,8 +742,9 @@ namespace IFol::Grass
             g_loggedFirst = true;
             SKSE::log::info("Grass: on, {} groups found", g_live.size());
         }
-        SKSE::log::info("grass 5s: groups={} (indexed {}, rejected {}, no rotation {}, excluded {}) leaning now={} most={} uploads={} tick={:.0f}/{:.0f} us (mean/worst)",
-            g_live.size(), g_statIndexed, g_statRejected, g_statOdd, g_statExcluded, g_totalClumps, g_statMost, g_statUploads, g_statUs / g_statFrames, g_statWorstUs);
+        SKSE::log::info("grass 5s: groups={} (indexed {}, unset size accepted {}, rejected {}, no rotation {}, excluded {}) leaning now={} most={} uploads={} tick={:.0f}/{:.0f} us (mean/worst)",
+            g_live.size(), g_statIndexed, g_statCached, g_statRejected, g_statOdd, g_statExcluded, g_totalClumps, g_statMost, g_statUploads, g_statUs / g_statFrames, g_statWorstUs);
+        g_statCached = 0;
         g_statUploads = g_statIndexed = g_statRejected = g_statFrames = g_statMost = g_statOdd = g_statExcluded = 0;
         g_statUs = g_statWorstUs = 0.0;
     }

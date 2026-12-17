@@ -138,6 +138,7 @@ namespace IFol::Pieces
         Analysis::Result                     result;
         std::vector<std::vector<PieceShape>> pieceShapes;  // per piece
         std::vector<std::uint32_t>           topOf;        // per piece: the first-level piece it sits on (itself for one)
+        std::vector<std::uint32_t>           familySize;   // per root: number of pieces woken together
         float                                smallPlant{ 0.0f };  // 0..1: how much of a small plant it is (a flower: short pieces)
         float                                thinTrunk{ 0.0f };   // 0..1: a young tree, its trunk as thin as a branch: it shakes as a whole
         Vec                                  boundCenter;  // of everything that can move, model space
@@ -156,8 +157,10 @@ namespace IFol::Pieces
         RE::NiPointer<RE::NiNode>            parent;
         bool                                 swapped{ false };  // it draws our rest buffers
         bool                                 hidden{ false };   // nothing of it is left to draw
+        bool                                 splitReady{ false };  // UpdateRest succeeded for the current mask
         RE::BSGraphics::TriShape*            origData{ nullptr };
         std::uint16_t                        origTriangles{ 0 };
+        std::uint16_t                        origVertices{ 0 };
         RE::NiSkinPartition*                 origPartition{ nullptr };
         std::vector<std::unique_ptr<Buffer>> rest;
         std::unique_ptr<FakePartition>       restPartition;
@@ -180,6 +183,7 @@ namespace IFol::Pieces
     // a_grown: a tree or a plant, not a plain static (see Analysis::Params::grown).
     std::shared_ptr<Model> FindModel(RE::NiAVObject* a_root, const std::vector<RE::BSTriShape*>& a_shapes, const std::string& a_path, bool a_grown);
 
+    bool ShapesCurrent(const Model& a_model, const std::vector<ShapeInst>& a_shapes);
     // Makes the plant's shapes draw everything except the active pieces (restores a shape no active piece uses).
     void UpdateRest(Model& a_model, std::vector<ShapeInst>& a_shapes, const std::vector<std::uint8_t>& a_active);
     void RestoreAll(std::vector<ShapeInst>& a_shapes);

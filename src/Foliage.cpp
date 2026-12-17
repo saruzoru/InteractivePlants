@@ -18,6 +18,7 @@
 #include "Foliage.h"
 
 #include "Grass.h"
+#include "InteractionRules.h"
 #include "Pieces.h"
 #include "Projectiles.h"
 #include "Settings.h"
@@ -548,6 +549,15 @@ namespace IFol::Foliage
                     continue;
                 }
                 const auto path = Lower(modelPath);
+                // Do this before leaf nodes bypass the general static path filters,
+                // and before reading or cloning any part of a composite mesh.
+                if (Rules::FixedScenery(path, root->world.rotate.entry[2][2])) {
+                    g_skip[formID] = root;
+                    if (debug) {
+                        SKSE::log::info("fixed scenery {:08X} {} (up.z {:.3f})", formID, path, root->world.rotate.entry[2][2]);
+                    }
+                    continue;
+                }
                 const bool isTree = netimmerse_cast<RE::BSTreeNode*>(root) != nullptr;
                 const bool isLeaf = isTree || netimmerse_cast<RE::BSLeafAnimNode*>(root) != nullptr;
                 const auto formType = base->GetFormType();
@@ -601,7 +611,7 @@ namespace IFol::Foliage
                 const bool lodChanged = plant.switchNode && Pieces::SwitchIndex(plant.switchNode.get()) != plant.switchIndex;
                 const bool off = !CategoryEnabled(plant.category);
                 const bool farAway = plant.activeTop == 0 && !NearAnyActor(plant.root->worldBound, a_actors, 400.0f);
-                if (gone || lodChanged || off || farAway) {
+                if (gone || lodChanged || off || farAway || !Pieces::ShapesCurrent(*plant.model, plant.shapes)) {
                     ReleasePlant(plant);
                     if (debug && (gone || lodChanged || off)) {
                         SKSE::log::info("untrack {:08X} {} ({})", plant.formID, plant.model->path,
@@ -773,7 +783,7 @@ namespace IFol::Foliage
         // boughs one by one in a frame cost ten of them.
         void Wake(Plant& a_plant, const std::vector<std::uint32_t>& a_tops)
         {
-            if (a_tops.empty()) {
+            if (a_tops.empty() || (!a_plant.activeTop && !Pieces::ShapesCurrent(*a_plant.model, a_plant.shapes))) {
                 return;
             }
             const auto  start = std::chrono::steady_clock::now();
@@ -799,11 +809,13 @@ namespace IFol::Foliage
                 }
                 auto& st = a_plant.pieces[i];
                 st = PieceState{};
-                if (Pieces::MakeClones(model, a_plant.shapes, i, st.clones)) {
+                if (waking[model.topOf[i]] == 1 && Pieces::MakeClones(model, a_plant.shapes, i, st.clones)) {
                     st.active = true;
                     ++g_activePieces;
                     ++woken;
                 } else {
+                    waking[model.topOf[i]] = 2;  // restore this entire family, including any partial copies
+                    Pieces::ReleaseClones(st.clones, a_plant.model);
                     a_plant.activeMask[i] = 0;
                     again = true;
                     if (GetSettings().debug.load(std::memory_order_relaxed)) {
@@ -812,19 +824,20 @@ namespace IFol::Foliage
                 }
             }
             for (const auto top : a_tops) {
-                if (a_plant.pieces[top].active) {
+                if (waking[top] == 1 && a_plant.pieces[top].active) {
                     ++a_plant.activeTop;
                     PlacePivots(a_plant, top);
                     continue;
                 }
                 a_plant.pieces[top].blocked = true;
-                // without the piece itself its children have nothing to sit on
+                // A missing parent would leave its children with an invalid transform.
                 for (std::uint32_t i = 0; i < pieces.size(); ++i) {
                     if (model.topOf[i] == top && a_plant.pieces[i].active) {
                         Pieces::ReleaseClones(a_plant.pieces[i].clones, a_plant.model);
                         a_plant.pieces[i].active = false;
                         a_plant.activeMask[i] = 0;
                         --g_activePieces;
+                        --woken;
                         again = true;
                     }
                 }
@@ -972,14 +985,12 @@ namespace IFol::Foliage
             static thread_local std::vector<std::uint32_t> tops;
             tops.clear();
             {
-                // as many families as fit under the limit (the last one may pass it: a family wakes as a whole)
-                std::uint32_t awake = g_activePieces;
+                // A heavily subdivided bush can have many pieces under one root.
+                // Reserve the whole family before changing the original geometry.
+                auto remaining = maxPieces - std::min(g_activePieces, maxPieces);
                 for (std::uint32_t i = 0; i < defs.size(); ++i) {
-                    if (reached[i] == 2 && awake < maxPieces) {
+                    if (reached[i] == 2 && Rules::ReserveFamily(model.familySize[i], remaining)) {
                         tops.push_back(i);
-                        for (std::uint32_t k = i; k < defs.size(); ++k) {
-                            awake += model.topOf[k] == i ? 1 : 0;
-                        }
                     }
                 }
             }
@@ -1120,6 +1131,8 @@ namespace IFol::Foliage
                 const float   range = kShakeRange / scale;
                 std::uint32_t woken = 0;
                 tops.clear();
+                const auto shakeLimit = maxPieces - maxPieces / 4;
+                auto remaining = shakeLimit - std::min(g_activePieces, shakeLimit);
                 for (std::uint32_t k = 0; k < defs.size() && !pushed.empty(); ++k) {
                     auto& st = a_plant.pieces[k];
                     if (defs[k].parent >= 0 || st.blocked || st.locked || (st.active && st.contact)) {
@@ -1145,7 +1158,8 @@ namespace IFol::Foliage
                         // Not into the last quarter of the pieces that may move: that is kept for what a body touches.
                         // And only a few a tick: a new piece costs a copy of its shape, and a crown that woke in one
                         // frame was felt as a hitch. The rest follow in the next frames.
-                        if (Len(lean) < kShakeWake * kDegToRad || g_activePieces + maxPieces / 4 >= maxPieces || tops.size() >= kShakeWakesPerTick) {
+                        if (Len(lean) < kShakeWake * kDegToRad || tops.size() >= kShakeWakesPerTick ||
+                            !Rules::ReserveFamily(model.familySize[k], remaining)) {
                             continue;
                         }
                         tops.push_back(k);
@@ -1382,7 +1396,8 @@ namespace IFol::Foliage
             for (auto it = g_plants.begin(); it != g_plants.end();) {
                 auto&      plant = it->second;
                 const auto ref = plant.ref.get();
-                if (!ref || ref->Get3D() != plant.root.get() || (plant.switchNode && Pieces::SwitchIndex(plant.switchNode.get()) != plant.switchIndex)) {
+                if (!ref || ref->Get3D() != plant.root.get() || (plant.switchNode && Pieces::SwitchIndex(plant.switchNode.get()) != plant.switchIndex) ||
+                    (plant.activeTop && !Pieces::ShapesCurrent(*plant.model, plant.shapes))) {
                     ReleasePlant(plant);
                     it = g_plants.erase(it);
                     continue;

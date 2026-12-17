@@ -335,16 +335,37 @@ namespace IFol::Pieces
                 if (!BuildVertices(unit)) {
                     unit.vertices.clear();
                     unit.vbFailed = true;
-                    SKSE::log::warn("model {}: the vertices of a cut card could not be made, that shape stays still", a_model.path);
+                    SKSE::log::warn("model {}: the vertices of a cut card could not be made", a_model.path);
                 }
             }
 
             const auto& res = a_model.result;
+            // UpdateRest consumes the entire triangle map. Reject a partial split
+            // before any shape is hidden or handed to the renderer.
+            if (res.pieceOfTri.size() != a_model.units.size()) {
+                a_model.state.store(Model::State::kEmpty, std::memory_order_release);
+                return;
+            }
+            for (std::size_t u = 0; u < a_model.units.size(); ++u) {
+                const auto& unit = a_model.units[u];
+                if (unit.vbFailed || res.pieceOfTri[u].size() * 3 != unit.indices.size() || unit.indices.size() / 3 > 65535 ||
+                    std::ranges::any_of(unit.indices, [&](auto i) { return i >= unit.vertexCount + unit.added.size(); })) {
+                    SKSE::log::warn("Skipping {}: inconsistent split geometry", a_model.path);
+                    a_model.state.store(Model::State::kEmpty, std::memory_order_release);
+                    return;
+                }
+            }
             a_model.pieceShapes.resize(res.pieces.size());
             a_model.topOf.resize(res.pieces.size());
+            a_model.familySize.resize(res.pieces.size());
             for (std::uint32_t i = 0; i < res.pieces.size(); ++i) {  // parents come first
                 const auto parent = res.pieces[i].parent;
-                a_model.topOf[i] = parent >= 0 && static_cast<std::uint32_t>(parent) < i ? a_model.topOf[parent] : i;
+                if (parent >= 0 && static_cast<std::uint32_t>(parent) >= i) {
+                    a_model.state.store(Model::State::kEmpty, std::memory_order_release);
+                    return;
+                }
+                a_model.topOf[i] = parent >= 0 ? a_model.topOf[parent] : i;
+                ++a_model.familySize[a_model.topOf[i]];
             }
             for (std::uint32_t u = 0; u < a_model.units.size() && u < res.pieceOfTri.size(); ++u) {
                 const auto& unit = a_model.units[u];
@@ -511,6 +532,9 @@ namespace IFol::Pieces
                 float xyz[3];
                 std::memcpy(xyz, raw + static_cast<std::size_t>(v) * stride, sizeof(xyz));
                 const Vec p = a_toRoot * Vec(xyz[0], xyz[1], xyz[2]);
+                if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+                    return false;
+                }
                 src.pos[v] = { p.x, p.y, p.z };
             }
             if (a_wind && a_desc.HasFlag(RE::BSGraphics::Vertex::VF_COLORS)) {
@@ -567,13 +591,13 @@ namespace IFol::Pieces
                         texture = TexturePath(material->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse));
                     }
                 }
-                if (lighting && info.identity) {
+                if (lighting && info.identity && geom->parent) {
                     if (info.skinned) {
                         auto* skin = rd.skinInstance.get();
                         auto* part = skin->skinPartition.get();
                         auto* data = skin->skinData.get();
                         auto* rootParent = skin->rootParent ? skin->rootParent : static_cast<RE::NiAVObject*>(geom->parent);
-                        if (part && data && rootParent && skin->bones && skin->boneWorldTransforms && part->numPartitions >= 1 &&
+                        if (part && part->partitions.data() && data && rootParent && skin->bones && skin->boneWorldTransforms && part->numPartitions >= 1 &&
                             part->numPartitions <= 8) {
                             const RE::NiTransform toRoot = invRoot * rootParent->world * Inverse(data->rootParentToSkin);
                             bool                  ok = true;
@@ -617,7 +641,7 @@ namespace IFol::Pieces
                 } else {
                     RE::NiPointer<RE::NiObject> copy(a_shapes[si]->Clone());
                     auto*                       shape = copy ? copy->AsTriShape() : nullptr;
-                    if (!shape || shape->GetGeometryRuntimeData().rendererData != rd.rendererData) {
+                    if (!shape || shape == a_shapes[si] || shape->GetGeometryRuntimeData().rendererData != rd.rendererData) {
                         a_model.keep.clear();
                         return false;
                     }
@@ -665,6 +689,7 @@ namespace IFol::Pieces
                     if (!a_shape.rest.empty() && a_shape.rest[0] && rd.rendererData == &a_shape.rest[0]->ts) {
                         rd.rendererData = a_shape.origData;
                         a_shape.geom->GetTrishapeRuntimeData().triangleCount = a_shape.origTriangles;
+                        a_shape.geom->GetTrishapeRuntimeData().vertexCount = a_shape.origVertices;
                     }
                 }
                 a_shape.swapped = false;
@@ -813,11 +838,47 @@ namespace IFol::Pieces
         return model;
     }
 
+    // A reference can keep the same root while a child or its buffers are replaced.
+    // Never install a cached split on a replacement, or attach to an old parent.
+    bool ShapesCurrent(const Model& a_model, const std::vector<ShapeInst>& a_shapes)
+    {
+        if (a_shapes.size() != a_model.shapes.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a_shapes.size(); ++i) {
+            const auto& info = a_model.shapes[i];
+            const auto& shape = a_shapes[i];
+            if (!info.unitCount) {
+                continue;
+            }
+            if (!shape.geom || !shape.parent || shape.geom->parent != shape.parent.get()) {
+                return false;
+            }
+            const auto& rd = shape.geom->GetGeometryRuntimeData();
+            if (info.skinned != (rd.skinInstance != nullptr)) {
+                return false;
+            }
+            const void* expected = info.identity;
+            if (shape.swapped) {
+                if (info.skinned) {
+                    expected = shape.restPartition ? shape.restPartition->Get() : nullptr;
+                } else {
+                    expected = !shape.rest.empty() && shape.rest[0] ? &shape.rest[0]->ts : nullptr;
+                }
+            }
+            if (!expected || IdentityOf(shape.geom.get()) != expected) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     void UpdateRest(Model& a_model, std::vector<ShapeInst>& a_shapes, const std::vector<std::uint8_t>& a_active)
     {
         for (std::uint32_t si = 0; si < a_shapes.size() && si < a_model.shapes.size(); ++si) {
             auto&       shape = a_shapes[si];
             const auto& info = a_model.shapes[si];
+            shape.splitReady = false;
             if (info.unitCount == 0 || !shape.geom) {
                 continue;
             }
@@ -897,15 +958,19 @@ namespace IFol::Pieces
                 if (shape.swapped) {
                     rd.rendererData = shape.origData;
                     td.triangleCount = shape.origTriangles;
+                    td.vertexCount = shape.origVertices;
                     shape.swapped = false;
                 }
             } else {
                 if (!shape.swapped) {
                     shape.origData = rd.rendererData;
                     shape.origTriangles = td.triangleCount;
+                    shape.origVertices = td.vertexCount;
                 }
+                const auto& unit = a_model.units[info.firstUnit];
                 rd.rendererData = &rest[0]->ts;
                 td.triangleCount = static_cast<std::uint16_t>(restTriangles);
+                td.vertexCount = static_cast<std::uint16_t>(unit.vertexCount + unit.added.size());
                 shape.swapped = true;
             }
             if (hide != shape.hidden) {
@@ -916,6 +981,7 @@ namespace IFol::Pieces
                 Retire(b);
             }
             shape.rest = std::move(rest);
+            shape.splitReady = true;
         }
     }
 
@@ -997,7 +1063,7 @@ namespace IFol::Pieces
             }
             auto& shape = a_shapes[ps.shape];
             auto* source = shape.geom.get();
-            if (!source || !shape.parent) {
+            if (!source || !shape.parent || !shape.splitReady) {
                 continue;
             }
             bool ok = true;
@@ -1018,17 +1084,21 @@ namespace IFol::Pieces
             auto&      std_ = source->GetTrishapeRuntimeData();
             auto*      savedData = srd.rendererData;
             const auto savedTriangles = std_.triangleCount;
+            const auto savedVertices = std_.vertexCount;
             if (!skinned) {
+                const auto& unit = a_model.units[ps.units[0].first];
                 srd.rendererData = &ps.units[0].second->ts;
                 std_.triangleCount = static_cast<std::uint16_t>(ps.units[0].second->idx.size() / 3);
+                std_.vertexCount = static_cast<std::uint16_t>(unit.vertexCount + unit.added.size());
             }
             RE::NiPointer<RE::NiObject> object(source->Clone());
             if (!skinned) {
                 srd.rendererData = savedData;
                 std_.triangleCount = savedTriangles;
+                std_.vertexCount = savedVertices;
             }
             auto* clone = object ? object->AsTriShape() : nullptr;
-            if (!clone) {
+            if (!clone || clone == source) {
                 continue;
             }
             auto& crd = clone->GetGeometryRuntimeData();
@@ -1116,7 +1186,11 @@ namespace IFol::Pieces
             clone->SetAppCulled(false);
             auto& bound = clone->GetModelData().modelBound;
             bound.radius *= 1.4f;  // room to move without being culled early
-            shape.parent->AttachChild(clone, false);
+            // Reuse holes left by sleeping pieces in the 16-bit child array.
+            shape.parent->AttachChild(clone, true);
+            if (clone->parent != shape.parent.get()) {
+                continue;
+            }
             clone->local = source->local;
             clone->world = source->world;
             clone->previousWorld = source->world;
@@ -1138,7 +1212,7 @@ namespace IFol::Pieces
                     shape.parent->GetRTTI() ? shape.parent->GetRTTI()->GetName() : "?", shape.parent->name.c_str());
             }
         }
-        return !a_out.empty();
+        return !a_out.empty() && a_out.size() == a_model.pieceShapes[a_piece].size();
     }
 
     void ReleaseClones(std::vector<Clone>& a_clones, const std::shared_ptr<Model>& a_model)
@@ -1184,7 +1258,7 @@ namespace IFol::Pieces
         }
         if (!a_clone.proxies.empty()) {
             auto* skin = source->GetGeometryRuntimeData().skinInstance.get();
-            if (!skin || !skin->bones) {
+            if (!skin || !skin->bones || !skin->skinData || skin->skinData->GetBoneCount() != a_clone.proxies.size()) {
                 return;
             }
             for (std::uint32_t b = 0; b < a_clone.proxies.size(); ++b) {
