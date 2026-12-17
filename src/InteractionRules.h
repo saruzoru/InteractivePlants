@@ -8,6 +8,29 @@
 
 namespace IFol::Rules
 {
+    // Skyrim.esm uses scripted activators for the two living plants. The glow,
+    // the harvested stubs and the loose ingredients are separate base forms.
+    inline constexpr bool IsNirnroot(std::uint32_t base)
+    {
+        return base == 0x000E1FB2u || base == 0x000B6FB9u;
+    }
+
+    // Cliff collision can stop the actor short of the leaves. Use the same
+    // allowance for waking and pushing, in model units. Keep projectile reach.
+    inline float IvyReach(bool ivy, bool kick, float scale)
+    {
+        return ivy && !kick ? 16.0f / scale : 0.0f;
+    }
+
+    // A straight push hides the ivy inside the rock. Sweep it sideways as the
+    // actor passes, easing through zero when the actor crosses the centre.
+    template <class V>
+    V BrushIvy(const V& normal, const V& across, float offset, float depth)
+    {
+        const float side = offset / std::sqrt(offset * offset + 144.0f);
+        return (normal * 0.35f + across * side) * depth;
+    }
+
     // Test the placement before looking in the shared model cache. The long axis
     // of NorVineWall is local Z. Floor pieces lie in the local XY plane.
     inline bool FixedScenery(std::string_view path, float upZ)

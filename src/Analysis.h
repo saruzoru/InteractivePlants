@@ -18,6 +18,15 @@ namespace IFol::Analysis
 {
     // Lower-case model and diffuse paths. Only the ivy material on a dirt cliff qualifies.
     enum class CliffIvy : std::uint8_t { kNone, kLeaves, kVines };
+    // The main High Quality Ivy meshes use these two shape names. Material
+    // swaps may replace the diffuse path. Only use this on a static dirt cliff.
+    inline bool HighQualityIvyShape(std::string_view name)
+    {
+        return name.size() == 5 && (name[0] == 'i' || name[0] == 'I') &&
+               (name[1] == 'v' || name[1] == 'V') && (name[2] == 'y' || name[2] == 'Y') &&
+               name[3] == '0' && (name[4] == '1' || name[4] == '6');
+    }
+
     inline bool IsDirtCliff(std::string_view model)
     {
         const auto name = model.substr(model.find_last_of("\\/") + 1);

@@ -443,6 +443,10 @@ namespace IFol::Pieces
                 for (const auto& p : res.pieces) {
                     top += p.parent < 0 ? 1 : 0;
                 }
+                if (Analysis::IsDirtCliff(a_model.path)) {
+                    const auto groups = std::ranges::count_if(res.pieces, [](const auto& p) { return p.cliffIvy; });
+                    SKSE::log::info("cliff {}: {} ivy groups, {} shapes", a_model.path, groups, a_model.shapes.size());
+                }
                 SKSE::log::info("model {}: {} tris, {} islands, {} rigid tris, {} pieces + {} sub-pieces ({} strand segments, {} hinged on the model's surface, {} cards cut with {} new vertices, {} cards parted along {} gaps between their strands, {} unfolded, {} re-hung, {} lying on the ground), {} tris can move{}{} ({:.1f} ms)",
                     a_model.path, res.triangles, res.islands, res.rigidTris, top, res.pieces.size() - top, res.segments, res.hinged, res.split, addedVertices, res.partedCards, res.partings, res.unfolded, res.rehung, res.groundFlat, res.pieceTris,
                     res.hanging ? ", hanging" : "", (a_model.smallPlant > 0.0f ? fmt::format(", small plant {:.2f}", a_model.smallPlant) : std::string()) +
@@ -585,21 +589,27 @@ namespace IFol::Pieces
 
                 auto*      lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(rd.shaderProperty.get());
                 const bool wind = lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim);
-                const bool card = rd.alphaProperty && (rd.alphaProperty->GetAlphaTesting() || rd.alphaProperty->GetAlphaBlending());
+                const bool alpha = rd.alphaProperty && (rd.alphaProperty->GetAlphaTesting() || rd.alphaProperty->GetAlphaBlending());
+                const bool namedIvy = cliff && !info.skinned && Analysis::HighQualityIvyShape(geom->name.c_str());
+                const bool card = alpha || namedIvy;
                 // Cliff ivy is modelled as separate leaves, even with strand cutting off.
                 std::string texture;
-                auto ivy = Analysis::CliffIvy::kNone;
+                auto ivy = namedIvy ? Analysis::CliffIvy::kLeaves : Analysis::CliffIvy::kNone;
                 if ((strands || cliff) && card && lighting && lighting->material && lighting->material->GetType() == RE::BSShaderMaterial::Type::kLighting) {
                     auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(lighting->material);
                     if (material->textureSet) {
                         texture = TexturePath(material->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse));
-                        if (cliff && !info.skinned) {
+                        if (cliff && !info.skinned && !namedIvy) {
                             ivy = Analysis::IvyMaterial(texture);
                         }
                         if (!strands) {
                             texture.clear();
                         }
                     }
+                }
+                if (cliff && GetSettings().debug.load(std::memory_order_relaxed) && (alpha || namedIvy)) {
+                    SKSE::log::info("cliff {}: shape '{}' alpha={} ivy={} byName={} triangles={}",
+                        a_model.path, geom->name.c_str(), alpha, ivy != Analysis::CliffIvy::kNone, namedIvy, td.triangleCount);
                 }
                 if (lighting && info.identity && geom->parent) {
                     if (info.skinned) {

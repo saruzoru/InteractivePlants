@@ -182,6 +182,7 @@ namespace IFol::Foliage
             std::vector<std::uint8_t>       activeMask;
             std::uint32_t                   activeTop{ 0 };
             Category                        category{ Category::kPlant };
+            bool                            nirnroot{ false };
             float                           logCooldown{ 0.0f };
             float                           shakeLogCooldown{ 0.0f };
         };
@@ -524,7 +525,8 @@ namespace IFol::Foliage
                 if (a_ref && !a_ref->IsDisabled() && !a_ref->IsDeleted()) {
                     if (const auto* base = a_ref->GetBaseObject()) {
                         const auto ft = base->GetFormType();
-                        if (ft == RE::FormType::Tree || ft == RE::FormType::Flora || ft == RE::FormType::Static) {
+                        if (ft == RE::FormType::Tree || ft == RE::FormType::Flora || ft == RE::FormType::Static ||
+                            (ft == RE::FormType::Activator && Rules::IsNirnroot(base->GetFormID()))) {
                             found.push_back(a_ref);
                         }
                     }
@@ -566,8 +568,10 @@ namespace IFol::Foliage
                 const bool isTree = netimmerse_cast<RE::BSTreeNode*>(root) != nullptr;
                 const bool isLeaf = isTree || netimmerse_cast<RE::BSLeafAnimNode*>(root) != nullptr;
                 const auto formType = base->GetFormType();
-                const auto category = isTree ? Category::kTree : ((isLeaf || formType != RE::FormType::Static) ? Category::kPlant : Category::kStatic);
-                const bool wanted = !Blacklist::Has(path) && (isLeaf || (!HasAny(path, s.exclude) && (formType != RE::FormType::Static || HasAny(path, s.include))));
+                const bool cliff = formType == RE::FormType::Static && Analysis::IsDirtCliff(path);
+                const auto category = cliff ? Category::kStatic : isTree ? Category::kTree :
+                    (isLeaf || formType != RE::FormType::Static) ? Category::kPlant : Category::kStatic;
+                const bool wanted = !Blacklist::Has(path) && ((isLeaf && !cliff) || (!HasAny(path, s.exclude) && (formType != RE::FormType::Static || HasAny(path, s.include))));
                 if (!wanted) {
                     g_skip[formID] = root;
                     continue;
@@ -595,6 +599,7 @@ namespace IFol::Foliage
                 plant.switchIndex = switchNode ? Pieces::SwitchIndex(switchNode) : -1;
                 plant.model = std::move(model);
                 plant.category = category;
+                plant.nirnroot = formType == RE::FormType::Activator;
                 plant.shapes.resize(shapes.size());
                 for (std::size_t i = 0; i < shapes.size(); ++i) {
                     plant.shapes[i].geom.reset(shapes[i]);
@@ -642,7 +647,7 @@ namespace IFol::Foliage
             if (a_piece.cliffIvy) {
                 // The upper edge stays on the rock. Limit the travel of longer, trailing stems.
                 const float flex = std::min(1.0f, 100.0f / std::max(a_piece.reach, 1.0f));
-                return { 1.7f, 20.0f * flex, 0.9f, 0.7f * flex };
+                return { 1.7f, 27.0f * flex, 0.9f, flex };
             }
             if (a_piece.kind != Analysis::Kind::kWood && a_piece.axis.z < -0.7f) {
                 return { 0.95f, 50.0f, 0.6f };  // hangs down (moss, vines): a slow pendulum that sways for a while
@@ -959,7 +964,8 @@ namespace IFol::Foliage
                 const Vec centre = V(defs[i].treeBoundCenter);
                 for (std::uint32_t c = 0; c < capCount; ++c) {
                     if (Len(ClosestOnSegment(caps[c].a0, caps[c].a1, centre) - centre) <
-                        defs[i].treeBoundRadius + caps[c].radius + skin + (defs[i].thickness > 0.0f ? kLimbReach / scale : 0.0f)) {
+                        defs[i].treeBoundRadius + caps[c].radius + skin + (defs[i].thickness > 0.0f ? kLimbReach / scale : 0.0f) +
+                            Rules::IvyReach(defs[i].cliffIvy, caps[c].kick, scale)) {
                         reached[i] = 1;
                         anyReached = true;
                         break;
@@ -982,7 +988,8 @@ namespace IFol::Foliage
                     for (const auto& sample : def.samples) {
                         const Vec x = V(sample);  // a sleeping piece is where the model has it
                         for (std::uint32_t c = 0; c < capCount; ++c) {
-                            if (Len(x - ClosestOnSegment(caps[c].a0, caps[c].a1, x)) < caps[c].radius + reach) {
+                            if (Len(x - ClosestOnSegment(caps[c].a0, caps[c].a1, x)) < caps[c].radius + reach +
+                                Rules::IvyReach(def.cliffIvy, caps[c].kick, scale)) {
                                 reached[top] = 2;
                                 break;
                             }
@@ -1083,7 +1090,7 @@ namespace IFol::Foliage
                         const Vec   onAxis = ClosestOnSegment(caps[c].a0, caps[c].a1, x);
                         Vec         d = x - onAxis;
                         float       dist = Len(d);
-                        const float reach = caps[c].radius + sampleRadius + skin + limbReach;
+                        const float reach = caps[c].radius + sampleRadius + skin + limbReach + Rules::IvyReach(def.cliffIvy, caps[c].kick, scale);
                         if (dist >= reach) {
                             continue;
                         }
@@ -1114,7 +1121,12 @@ namespace IFol::Foliage
                             continue;
                         }
                         const float pen = reach - dist;
-                        const Vec   move = d * (pen / dist);
+                        Vec move = d * (pen / dist);
+                        if (def.cliffIvy) {
+                            const Vec normal = d / dist;
+                            const Vec across = Cross(axis, normal);
+                            move = Rules::BrushIvy(normal, across, Dot(V(def.boundCenter) - onAxis, across), pen);
+                        }
                         deepest = std::max(deepest, pen);
                         const Vec lever = def.shear ? axis * Dot(x - pivot, axis) : x - pivot;
                         st.push += Cross(lever, move) * (gain * pen / (Dot(lever, lever) + soft * soft));
@@ -1340,7 +1352,7 @@ namespace IFol::Foliage
                     SetLastPushText(text, model.path);
                     if (debug) {
                         SKSE::log::info("push {} ({} piece, {:.0f} long{}, {:.1f} deep)", text,
-                            defs[i].kind == Analysis::Kind::kWood ? "wood" : (defs[i].kind == Analysis::Kind::kStiff ? "stiff" : "leaf"),
+                            defs[i].cliffIvy ? "cliff ivy" : defs[i].kind == Analysis::Kind::kWood ? "wood" : (defs[i].kind == Analysis::Kind::kStiff ? "stiff" : "leaf"),
                             defs[i].length, defs[i].thickness > 0.0f ? fmt::format(", radius {:.1f}{}", defs[i].thickness, defs[i].loose ? " loose" : "") : std::string(), deepest);
                     }
                 }
@@ -1434,7 +1446,8 @@ namespace IFol::Foliage
             for (auto it = g_plants.begin(); it != g_plants.end();) {
                 auto&      plant = it->second;
                 const auto ref = plant.ref.get();
-                if (!ref || ref->Get3D() != plant.root.get() || (plant.switchNode && Pieces::SwitchIndex(plant.switchNode.get()) != plant.switchIndex) ||
+                if (!ref || (plant.nirnroot && (ref->IsDisabled() || ref->IsDeleted())) ||
+                    ref->Get3D() != plant.root.get() || (plant.switchNode && Pieces::SwitchIndex(plant.switchNode.get()) != plant.switchIndex) ||
                     (plant.activeTop && !Pieces::ShapesCurrent(*plant.model, plant.shapes))) {
                     ReleasePlant(plant);
                     it = g_plants.erase(it);
