@@ -11,10 +11,28 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace IFol::Analysis
 {
+    // Lower-case model and diffuse paths. Only the ivy material on a dirt cliff qualifies.
+    enum class CliffIvy : std::uint8_t { kNone, kLeaves, kVines };
+    inline bool IsDirtCliff(std::string_view model)
+    {
+        const auto name = model.substr(model.find_last_of("\\/") + 1);
+        return name.starts_with("dirtcliffs") && name.find("grass") == name.npos;
+    }
+
+    inline CliffIvy IvyMaterial(std::string_view diffuse)
+    {
+        if (diffuse == "textures\\ivy\\ivy.dds" || diffuse == "textures\\ababmer\\ivy_leafset_living_diffuse.dds" ||
+            diffuse == "textures\\ababmer\\ivy_leafset_dead_diffuse.dds") {
+            return CliffIvy::kLeaves;
+        }
+        return diffuse == "textures\\ababmer\\ivy_vineset_diffuse.dds" ? CliffIvy::kVines : CliffIvy::kNone;
+    }
+
     struct V3
     {
         float x{ 0.0f }, y{ 0.0f }, z{ 0.0f };
@@ -27,6 +45,7 @@ namespace IFol::Analysis
         std::vector<float>         wind;  // vertex colour alpha (the game's wind weight); empty when the shape has none
         std::vector<std::uint16_t> idx;   // triangle list
         bool                       card{ false };  // alpha tested geometry: leaf and needle cards, moss, ivy
+        CliffIvy                   ivy{ CliffIvy::kNone };
         bool                       canSplit{ false };  // vertices can be added to this unit (see Result::addedVerts)
         std::vector<float>         uv;    // texture coordinates, u v per vertex; empty when not known
         // how opaque its texture is, loaded when the analysis first needs it (may return nothing); empty: not known
@@ -94,6 +113,7 @@ namespace IFol::Analysis
         bool            shear{ false };  // wide anchor (curtain, bush base): shears instead of rotating
         bool            chain{ false };  // a further segment of the strand its parent is part of
         bool            hinged{ false }; // comes out of the model's own rock or soil and hinges on that surface (its segments too)
+        bool            cliffIvy{ false };
         V3              pivot;           // where it joins its support
         V3              axis;            // unit vector from the pivot towards the free end
         float           length{ 0.0f };  // pivot to the farthest own vertex

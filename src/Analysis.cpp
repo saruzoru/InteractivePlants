@@ -216,6 +216,96 @@ namespace IFol::Analysis
             bool          fixed;
         };
 
+        // Dirt Cliffs Enhancement uses thousands of small disconnected leaves. Keep whole
+        // islands together and give nearby ones a common upper hinge. The Grumbledook
+        // stems are a separate material, often under both living and dead leaf cards.
+        std::vector<std::vector<std::uint32_t>> IvyGroups(const std::vector<Tri>& ivy, const std::vector<V3>& pos,
+            const std::vector<Source>& sources, std::uint32_t limit, Result& result)
+        {
+            if (!limit || ivy.empty()) {
+                return {};
+            }
+            Dsu links(pos.size());
+            for (const auto& t : ivy) {
+                links.Union(t.v[0], t.v[1]);
+                links.Union(t.v[0], t.v[2]);
+            }
+            struct Island
+            {
+                V3 centre;
+                float count{ 0.0f };
+                bool stem{ false };
+                float distance{ 1e18f };
+                std::uint32_t group{ 0 };
+            };
+            std::vector<Island> islands;
+            std::vector<std::uint32_t> index(pos.size(), kNoComp);
+            for (const auto& t : ivy) {
+                auto& id = index[links.Find(t.v[0])];
+                if (id == kNoComp) {
+                    id = static_cast<std::uint32_t>(islands.size());
+                    islands.emplace_back();
+                }
+                auto& island = islands[id];
+                island.stem |= sources[t.src].ivy == CliffIvy::kVines;
+                for (const auto v : t.v) {
+                    island.centre = island.centre + pos[v];
+                    ++island.count;
+                }
+            }
+            result.islands += static_cast<std::uint32_t>(islands.size());
+            for (auto& island : islands) {
+                island.centre = island.centre * (1.0f / island.count);
+            }
+            // Spread the available hinges across the cliff. Stop when every island
+            // centre is within roughly one body width of its nearest hinge.
+            std::vector<std::vector<std::uint32_t>> groups;
+            V3 seed = islands.front().centre;
+            while (groups.size() < limit) {
+                float farthest = 0.0f;
+                V3 next;
+                for (auto& island : islands) {
+                    const float d = Dist(island.centre, seed);
+                    if (d < island.distance) {
+                        island.distance = d;
+                        island.group = static_cast<std::uint32_t>(groups.size());
+                    }
+                    if (island.distance > farthest) {
+                        farthest = island.distance;
+                        next = island.centre;
+                    }
+                }
+                groups.emplace_back();
+                if (farthest <= 42.0f) {
+                    break;
+                }
+                seed = next;
+            }
+            if (std::any_of(islands.begin(), islands.end(), [](const Island& a) { return a.stem; })) {
+                KdTree stems;
+                stems.Build(pos);
+                for (const auto& t : ivy) {
+                    if (sources[t.src].ivy == CliffIvy::kVines) {
+                        for (const auto v : t.v) {
+                            stems.SetLive(v);
+                        }
+                    }
+                }
+                for (auto& island : islands) {
+                    float distance;
+                    std::uint32_t point;
+                    if (!island.stem && stems.Nearest(island.centre, 16.0f, distance, point)) {
+                        island.group = islands[index[links.Find(point)]].group;
+                    }
+                }
+            }
+            for (std::uint32_t i = 0; i < ivy.size(); ++i) {
+                const auto id = index[links.Find(ivy[i].v[0])];
+                groups[islands[id].group].push_back(i);
+            }
+            return groups;
+        }
+
         struct Comp
         {
             std::vector<std::uint32_t> tris;
@@ -691,9 +781,9 @@ namespace IFol::Analysis
         // ---- 1. weld ----
         std::vector<V3>            wpos;
         std::vector<std::uint8_t>  wHasWind, wFixed;
-        std::vector<Tri>           tris;
+        std::vector<Tri>           tris, ivy;
         {
-            std::unordered_map<std::uint64_t, std::uint32_t> grid;
+            std::unordered_map<std::uint64_t, std::uint32_t> grid, ivyGrid;
             std::size_t                                      totalVerts = 0, totalTris = 0;
             for (const auto& s : a_sources) {
                 totalVerts += s.pos.size();
@@ -705,7 +795,8 @@ namespace IFol::Analysis
             for (std::size_t si = 0; si < a_sources.size(); ++si) {
                 const auto& s = a_sources[si];
                 // wind weights only count when the artist actually varied them
-                bool hasWind = s.wind.size() == s.pos.size() && !s.pos.empty();
+                const bool isIvy = s.ivy != CliffIvy::kNone && s.card && !a_params.grown;
+                bool hasWind = !isIvy && s.wind.size() == s.pos.size() && !s.pos.empty();
                 if (hasWind) {
                     float lo = 1e9f, hi = -1e9f;
                     for (const auto i : s.idx) {
@@ -729,7 +820,7 @@ namespace IFol::Analysis
                     // vertices of the needle cards that sit on it. They find each other by distance instead.
                     const std::uint64_t key = (static_cast<std::uint64_t>(ix) & 0x1FFFFF) | ((static_cast<std::uint64_t>(iy) & 0x1FFFFF) << 21) |
                                               ((static_cast<std::uint64_t>(iz) & 0x1FFFFF) << 42) | (hasWind ? 1ull << 63 : 0ull);
-                    auto [it, isNew] = grid.try_emplace(key, static_cast<std::uint32_t>(wpos.size()));
+                    auto [it, isNew] = (isIvy ? ivyGrid : grid).try_emplace(key, static_cast<std::uint32_t>(wpos.size()));
                     if (isNew) {
                         wpos.push_back(p);
                         wHasWind.push_back(0);
@@ -761,11 +852,11 @@ namespace IFol::Analysis
                     tri.src = static_cast<std::uint16_t>(si);
                     tri.card = s.card;
                     tri.fixed = false;
-                    tris.push_back(tri);
+                    (isIvy ? ivy : tris).push_back(tri);
                 }
             }
         }
-        res.triangles = static_cast<std::uint32_t>(tris.size());
+        res.triangles = static_cast<std::uint32_t>(tris.size() + ivy.size());
         if (tris.empty()) {
             return res;
         }
@@ -3585,6 +3676,42 @@ namespace IFol::Analysis
                         }
                     }
                 }
+            }
+        }
+        // Add the ivy after the ordinary roots have been cut. Preserve its original
+        // triangles and use the same contact sampling and bounds as other pieces.
+        if (!ivy.empty()) {
+            const auto used = static_cast<std::uint32_t>(std::count_if(res.pieces.begin(), res.pieces.end(),
+                [](const Piece& p) { return p.parent < 0; }));
+            const auto limit = a_params.maxPieces - std::min(used, a_params.maxPieces);
+            auto groups = IvyGroups(ivy, wpos, a_sources, limit, res);
+            const auto start = static_cast<std::uint32_t>(tris.size());
+            tris.insert(tris.end(), ivy.begin(), ivy.end());
+            for (auto& group : groups) {
+                if (group.empty() || res.pieces.size() >= 32767) {
+                    continue;
+                }
+                V3 lo{ 1e9f, 1e9f, 1e9f }, hi{ -1e9f, -1e9f, -1e9f };
+                for (auto& i : group) {
+                    i += start;
+                    const auto& t = tris[i];
+                    res.pieceOfTri[t.src][t.local] = static_cast<std::int16_t>(res.pieces.size());
+                    for (const auto v : t.v) {
+                        const V3& p = wpos[v];
+                        lo = { std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z) };
+                        hi = { std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z) };
+                    }
+                }
+                Piece p;
+                p.cliffIvy = p.hinged = p.shear = true;
+                p.pivot = { (lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, hi.z };
+                p.axis = { 0.0f, 0.0f, -1.0f };
+                p.zmin = lo.z;
+                p.reach = hi.z - lo.z;
+                finish(p, group, nullptr, false);
+                res.pieces.push_back(std::move(p));
+                res.pieceTris += static_cast<std::uint32_t>(group.size());
+                ++res.hinged;
             }
         }
         for (auto& q : res.pieces) {

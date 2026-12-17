@@ -501,7 +501,8 @@ namespace IFol::Pieces
         // Copies one draw unit out of the engine's vertex and index data. False: leave the shape alone.
         bool ReadUnit(Model& a_model, std::uint32_t a_shape, std::uint32_t a_partition, RE::BSGraphics::TriShape* a_data,
             RE::BSGraphics::VertexDesc a_desc, std::uint32_t a_vertexCount, const std::uint16_t* a_indices, std::uint32_t a_triangles,
-            const RE::NiTransform& a_toRoot, bool a_card, bool a_wind, const std::string& a_texture)
+            const RE::NiTransform& a_toRoot, bool a_card, bool a_wind, const std::string& a_texture,
+            Analysis::CliffIvy a_ivy = Analysis::CliffIvy::kNone)
         {
             const std::uint32_t stride = a_desc.GetSize();
             if (!a_data || !a_data->rawVertexData || !a_data->vertexBuffer || !a_indices || a_triangles == 0 || a_vertexCount == 0 ||
@@ -521,6 +522,7 @@ namespace IFol::Pieces
             }
             Analysis::Source src;
             src.card = a_card;
+            src.ivy = a_ivy;
             {
                 std::vector<Field> fields;
                 src.canSplit = LayoutOf(a_desc, fields);
@@ -548,7 +550,7 @@ namespace IFol::Pieces
             }
             // where on its texture every vertex is, and how to read that texture (it is read only if a card of this
             // unit could be parted, on the worker thread)
-            if (!a_texture.empty() && a_desc.HasFlag(RE::BSGraphics::Vertex::VF_UV)) {
+            if (src.ivy == Analysis::CliffIvy::kNone && !a_texture.empty() && a_desc.HasFlag(RE::BSGraphics::Vertex::VF_UV)) {
                 const std::uint32_t off = a_desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_TEXCOORD0);
                 if (off + 4 <= stride) {
                     src.uv.resize(static_cast<std::size_t>(a_vertexCount) * 2);
@@ -570,6 +572,7 @@ namespace IFol::Pieces
         {
             const RE::NiTransform invRoot = Inverse(a_root->world);
             std::uint32_t         triangles = 0;
+            const bool            cliff = !a_model.grown && Analysis::IsDirtCliff(a_model.path);
             const bool            strands = GetSettings().strands.load(std::memory_order_relaxed) > 1;
             for (std::uint32_t si = 0; si < a_shapes.size(); ++si) {
                 auto* geom = a_shapes[si];
@@ -583,12 +586,19 @@ namespace IFol::Pieces
                 auto*      lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(rd.shaderProperty.get());
                 const bool wind = lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim);
                 const bool card = rd.alphaProperty && (rd.alphaProperty->GetAlphaTesting() || rd.alphaProperty->GetAlphaBlending());
-                // a card's texture, for parting the card between its roots or vines
+                // Cliff ivy is modelled as separate leaves, even with strand cutting off.
                 std::string texture;
-                if (strands && card && lighting && lighting->material && lighting->material->GetType() == RE::BSShaderMaterial::Type::kLighting) {
+                auto ivy = Analysis::CliffIvy::kNone;
+                if ((strands || cliff) && card && lighting && lighting->material && lighting->material->GetType() == RE::BSShaderMaterial::Type::kLighting) {
                     auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(lighting->material);
                     if (material->textureSet) {
                         texture = TexturePath(material->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse));
+                        if (cliff && !info.skinned) {
+                            ivy = Analysis::IvyMaterial(texture);
+                        }
+                        if (!strands) {
+                            texture.clear();
+                        }
                     }
                 }
                 if (lighting && info.identity && geom->parent) {
@@ -619,7 +629,7 @@ namespace IFol::Pieces
                     } else if (rd.rendererData) {
                         const RE::NiTransform toRoot = invRoot * geom->world;
                         ReadUnit(a_model, si, 0, rd.rendererData, rd.rendererData->vertexDesc, td.vertexCount, rd.rendererData->rawIndexData,
-                            td.triangleCount, toRoot, card, wind, texture);
+                            td.triangleCount, toRoot, card, wind, texture, ivy);
                         triangles += td.triangleCount;
                     }
                 }

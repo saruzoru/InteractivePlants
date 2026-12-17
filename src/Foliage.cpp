@@ -639,6 +639,11 @@ namespace IFol::Foliage
 
         KindParams ParamsOf(const Analysis::Piece& a_piece)
         {
+            if (a_piece.cliffIvy) {
+                // The upper edge stays on the rock. Limit the travel of longer, trailing stems.
+                const float flex = std::min(1.0f, 100.0f / std::max(a_piece.reach, 1.0f));
+                return { 1.7f, 20.0f * flex, 0.9f, 0.7f * flex };
+            }
             if (a_piece.kind != Analysis::Kind::kWood && a_piece.axis.z < -0.7f) {
                 return { 0.95f, 50.0f, 0.6f };  // hangs down (moss, vines): a slow pendulum that sways for a while
             }
