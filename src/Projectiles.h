@@ -16,6 +16,7 @@ namespace IFol::Projectiles
         float        power{ 0.0f };  // how hard grass is blown (1 = as far as a body pushes it)
         float        limit{ 1.0f };  // how fast a piece may be set turning, against what a swung weapon may
         RE::NiPoint3 ahead;          // where it will be shortly: plants there are looked at in time
+        bool         stream{ false };  // continuous pressure while the spell is held
     };
 
     // Main thread, once a frame. Appends what is in flight within a_range of a_centre.

@@ -165,6 +165,7 @@ namespace IFol::Projectiles
                 push.vel = dir * 260.0f;
                 push.power = 0.6f;
                 push.limit = 0.7f;
+                push.stream = true;
                 kind = 4;
             } else if (data.types.any(Type::kBeam)) {
                 // a bolt of lightning: there at once along its whole length, and only its first moment pushes

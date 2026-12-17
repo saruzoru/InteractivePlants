@@ -19,6 +19,7 @@
 
 #include "Grass.h"
 #include "InteractionRules.h"
+#include "Jet.h"
 #include "Pieces.h"
 #include "Projectiles.h"
 #include "Settings.h"
@@ -125,6 +126,7 @@ namespace IFol::Foliage
             bool  kick{ false };  // ... and that it knocks pieces away instead of holding them aside
             float blast{ 0.0f };  // > 0: a blast at a0; pieces are thrown outward at up to this speed, less further out
             float limit{ 1.0f };  // a kick may set a piece turning this many times kKickMax
+            bool  stream{ false };
         };
 
         struct Capsule  // an actor in a plant's model space
@@ -135,6 +137,7 @@ namespace IFol::Foliage
             bool  kick{ false };
             float blast{ 0.0f };
             float limit{ 1.0f };
+            bool  stream{ false };
         };
 
         struct PieceState
@@ -145,6 +148,8 @@ namespace IFol::Foliage
             Vec                        push;        // sum of the turns that would free each touching point
             Vec                        kick;        // turn rate a swung weapon gave it in this tick
             float                      kickLimit{ 1.0f };  // ... and how many times kKickMax that may be
+            Vec                        jet;         // strongest stream touching this piece this tick
+            float                      jetLimit{ 1.0f };
             Vec                        tilt;        // its own turn and those of everything it sits on
             Vec                        pivot;       // model space: the piece's pivot, or lower where it leaves a ceiling
             float                      pushWeight{ 0.0f };
@@ -921,6 +926,7 @@ namespace IFol::Foliage
                     caps[capCount].kick = true;
                     caps[capCount].blast = a.blast / scale;
                     caps[capCount].limit = a.limit;
+                    caps[capCount].stream = a.stream;
                 }
                 ++capCount;
             }
@@ -1012,6 +1018,7 @@ namespace IFol::Foliage
                     st.tilt += a_plant.pieces[defs[i].parent].tilt;
                 }
                 st.push = Vec();
+                st.jet = Vec();
                 st.pushWeight = 0.0f;
                 st.contact = false;
             }
@@ -1085,11 +1092,17 @@ namespace IFol::Foliage
                             dist = 1e-3f;
                         }
                         if (caps[c].kick) {
-                            // a swung weapon: the piece takes up its speed and is let go, no holding aside
+                            // Keep sustained pressure separate from single impacts, even if both hit this frame.
                             const Vec lv = def.shear ? axis * Dot(x - pivot, axis) : x - pivot;
                             const Vec v = caps[c].blast > 0.0f ? d * (caps[c].blast * (1.0f - dist / reach) / dist) : caps[c].vel;
                             const Vec k = Cross(lv, v) * (gain / (Dot(lv, lv) + soft * soft));
-                            if (Dot(k, k) > Dot(st.kick, st.kick)) {
+                            if (caps[c].stream) {
+                                if (Dot(k, k) > Dot(st.jet, st.jet)) {
+                                    st.jet = k;
+                                    st.jetLimit = caps[c].limit;
+                                    st.contact = true;
+                                }
+                            } else if (Dot(k, k) > Dot(st.kick, st.kick)) {
                                 st.kick = k;
                                 st.kickLimit = caps[c].limit;
                             }
@@ -1210,6 +1223,22 @@ namespace IFol::Foliage
                     }
                     want -= axis * (Dot(want, axis) * (def.shear ? 1.0f : 0.65f));  // little twist
                     target = st.theta + want;
+                } else if (Dot(st.jet, st.jet) > 0.0f) {
+                    // Reapplying a kick every frame pins the piece against its stop. Let the
+                    // contact spring follow the stream instead. A touching body takes priority.
+                    Vec turn = st.jet;
+                    if (parentState && !defs[def.parent].shear) {
+                        turn = parentState->motion.a.Transpose() * turn;
+                    }
+                    turn -= axis * (Dot(turn, axis) * (def.shear ? 1.0f : 0.65f));
+                    const float rate = Len(turn);
+                    if (rate > 1e-5f) {
+                        const Vec dir = turn / rate;
+                        const auto bend = StreamBend(g_time, a_plant.formID, i,
+                            std::min(rate * kp.yield, kKickMax * st.jetLimit), maxAngle);
+                        target = dir * bend.lean + Cross(axis, dir) * bend.sway;
+                        contact = true;
+                    }
                 }
                 if (forced && (def.parent < 0 || (def.chain && parentState->locked))) {
                     Vec side = Cross(axis, Vec(0.0f, 0.0f, 1.0f));
@@ -1327,6 +1356,9 @@ namespace IFol::Foliage
 
             const float dt = std::clamp(a_delta, 0.0f, 0.1f);
             g_time += dt;
+            if (g_time >= kTwoPi) {
+                g_time -= kTwoPi;  // integer angular frequencies, continuous across the wrap
+            }
             auto actors = CollectActors(a_player);
             // what is in flight (arrows, spells, a shout's wave) and where it went off
             static std::vector<Projectiles::Push> blows;
@@ -1359,6 +1391,7 @@ namespace IFol::Foliage
                 info.kick = true;
                 info.blast = b.blast;
                 info.limit = b.limit;
+                info.stream = b.stream;
                 actors.push_back(info);
             }
             if (const auto generation = Blacklist::Generation(); generation != g_blacklistSeen) {
