@@ -3,6 +3,7 @@
 
 #include "Pieces.h"
 
+#include "RawMesh.h"
 #include "Settings.h"
 
 #include <Windows.h>
@@ -34,9 +35,12 @@ namespace IFol::Pieces
             }
         };
 
-        std::unordered_map<std::vector<const void*>, std::shared_ptr<Model>, IdentityHash> g_models;
-        std::vector<std::pair<std::uint32_t, std::unique_ptr<Buffer>>>                      g_retiredBuffers;
-        std::vector<std::pair<std::uint32_t, std::unique_ptr<FakePartition>>>               g_retiredPartitions;
+        using ModelMap = std::unordered_map<std::vector<const void*>, std::shared_ptr<Model>, IdentityHash>;
+        using RetiredBuffers = std::vector<std::pair<std::uint32_t, std::unique_ptr<Buffer>>>;
+        using RetiredPartitions = std::vector<std::pair<std::uint32_t, std::unique_ptr<FakePartition>>>;
+        ModelMap&          g_models = *new ModelMap();
+        RetiredBuffers&    g_retiredBuffers = *new RetiredBuffers();
+        RetiredPartitions& g_retiredPartitions = *new RetiredPartitions();
         std::uint32_t                                                                       g_frame = 0;
         std::uint32_t                                                                       g_liveClones = 0;
 
@@ -46,11 +50,11 @@ namespace IFol::Pieces
             std::shared_ptr<Model>        model;
             std::uint32_t                 until{ 0 };
         };
-        std::vector<Parked> g_parked;
+        std::vector<Parked>& g_parked = *new std::vector<Parked>();
 
         std::mutex                         g_queueLock;
         std::condition_variable            g_queueSignal;
-        std::deque<std::shared_ptr<Model>> g_queue;
+        std::deque<std::shared_ptr<Model>>& g_queue = *new std::deque<std::shared_ptr<Model>>();
         std::atomic<std::uint32_t>         g_pending{ 0 };
         bool                               g_workerStarted = false;
 
@@ -726,7 +730,7 @@ namespace IFol::Pieces
         }
     }
 
-    bool Buffer::Make(Unit& a_unit)
+    bool Buffer::Make(Unit& a_unit, bool a_skinned)
     {
         if (ib) {
             return true;
@@ -738,6 +742,16 @@ namespace IFol::Pieces
 
         if (!a_unit.added.empty() && !MakeVertexBuffer(a_unit)) {
             return false;
+        }
+
+        auto* raw = a_unit.vb ? a_unit.vertices.data() : a_unit.data->rawVertexData;
+        rawCount = a_unit.vertexCount + static_cast<std::uint32_t>(a_unit.added.size());
+        const bool compact = !a_skinned && !RawMesh::Fits(idx);
+        if (compact) {
+            if (!raw || !RawMesh::Compact(idx, raw, rawCount, a_unit.data->vertexDesc.GetSize(), rawIdx, rawVertices)) {
+                return false;
+            }
+            rawCount = static_cast<std::uint32_t>(rawVertices.size() / a_unit.data->vertexDesc.GetSize());
         }
         REX::W32::D3D11_BUFFER_DESC desc{};
         desc.byteWidth = static_cast<std::uint32_t>(idx.size() * sizeof(std::uint16_t));
@@ -757,8 +771,8 @@ namespace IFol::Pieces
         ts.indexBuffer = ib;
         ts.vertexDesc = a_unit.data->vertexDesc;
         ts.refCount = kPinned;
-        ts.rawVertexData = a_unit.vb ? a_unit.vertices.data() : a_unit.data->rawVertexData;
-        ts.rawIndexData = idx.data();
+        ts.rawVertexData = compact ? rawVertices.data() : raw;
+        ts.rawIndexData = compact ? rawIdx.data() : idx.data();
         return true;
     }
 
@@ -924,7 +938,7 @@ namespace IFol::Pieces
             bool  ok = true;
             for (std::uint32_t k = 0; k < info.unitCount; ++k) {
                 if (!rest[k]->idx.empty()) {
-                    ok = ok && rest[k]->Make(a_model.units[info.firstUnit + k]);
+                    ok = ok && rest[k]->Make(a_model.units[info.firstUnit + k], info.skinned);
                 }
             }
             if (!ok) {
@@ -976,10 +990,9 @@ namespace IFol::Pieces
                     shape.origTriangles = td.triangleCount;
                     shape.origVertices = td.vertexCount;
                 }
-                const auto& unit = a_model.units[info.firstUnit];
                 rd.rendererData = &rest[0]->ts;
                 td.triangleCount = static_cast<std::uint16_t>(restTriangles);
-                td.vertexCount = static_cast<std::uint16_t>(unit.vertexCount + unit.added.size());
+                td.vertexCount = static_cast<std::uint16_t>(rest[0]->rawCount);
                 shape.swapped = true;
             }
             if (hide != shape.hidden) {
@@ -1001,6 +1014,14 @@ namespace IFol::Pieces
         }
     }
 
+    static void DropFade(Clone& a_clone, RE::BSTriShape* a_geom)
+    {
+        if (auto* property = a_clone.ownFade ? a_geom->GetGeometryRuntimeData().shaderProperty.get() : nullptr) {
+            property->fadeNode = a_clone.ownFade;
+        }
+        a_clone.ownFade = nullptr;
+    }
+
     bool MakeClones(Model& a_model, std::vector<ShapeInst>& a_shapes, std::uint32_t a_piece, std::vector<Clone>& a_out)
     {
         if (a_piece >= a_model.pieceShapes.size()) {
@@ -1018,7 +1039,7 @@ namespace IFol::Pieces
             }
             bool ok = true;
             for (auto& [u, buffer] : ps.units) {
-                ok = ok && buffer->Make(a_model.units[u]);
+                ok = ok && buffer->Make(a_model.units[u], a_model.shapes[ps.shape].skinned);
             }
             if (!ok) {
                 continue;
@@ -1034,10 +1055,9 @@ namespace IFol::Pieces
             const auto savedTriangles = std_.triangleCount;
             const auto savedVertices = std_.vertexCount;
             if (!skinned) {
-                const auto& unit = a_model.units[ps.units[0].first];
                 srd.rendererData = &ps.units[0].second->ts;
                 std_.triangleCount = static_cast<std::uint16_t>(ps.units[0].second->idx.size() / 3);
-                std_.vertexCount = static_cast<std::uint16_t>(unit.vertexCount + unit.added.size());
+                std_.vertexCount = static_cast<std::uint16_t>(ps.units[0].second->rawCount);
             }
             RE::NiPointer<RE::NiObject> object(source->Clone());
             if (!skinned) {
@@ -1121,7 +1141,10 @@ namespace IFol::Pieces
                     out.proxies[k] = skin->boneWorldTransforms[k] ? *skin->boneWorldTransforms[k] : source->world;
                     skin->boneWorldTransforms[k] = &out.proxies[k];
                 }
-                ctd.triangleCount = static_cast<std::uint16_t>(ps.units[0].second->idx.size() / 3);
+
+                if (!crd.rendererData) {
+                    ctd.triangleCount = static_cast<std::uint16_t>(ps.units[0].second->idx.size() / 3);
+                }
             } else {
                 auto& record = ps.units[0].second->ts;
                 if (crd.rendererData != &record) {
@@ -1130,6 +1153,11 @@ namespace IFol::Pieces
                 }
                 ctd.triangleCount = static_cast<std::uint16_t>(ps.units[0].second->idx.size() / 3);
             }
+
+            if (auto* own = crd.shaderProperty.get(); own && srd.shaderProperty && own != srd.shaderProperty.get()) {
+                out.ownFade = own->fadeNode;
+                own->fadeNode = srd.shaderProperty->fadeNode;
+            }
             clone->name = kCloneName;
             clone->SetAppCulled(false);
             auto& bound = clone->GetModelData().modelBound;
@@ -1137,6 +1165,7 @@ namespace IFol::Pieces
 
             shape.parent->AttachChild(clone, true);
             if (clone->parent != shape.parent.get()) {
+                DropFade(out, clone);
                 continue;
             }
             clone->local = source->local;
@@ -1176,6 +1205,7 @@ namespace IFol::Pieces
             if (c.geom->parent) {
                 c.geom->parent->DetachChild(c.geom.get());
             }
+            DropFade(c, c.geom.get());
 
             const bool hold = GetSettings().delayedRelease.load(std::memory_order_relaxed);
             if (a_model && (hold || c.geom->GetRefCount() > 1)) {
@@ -1220,8 +1250,9 @@ namespace IFol::Pieces
             if (a_shape.parent) {
                 const auto& pw = a_shape.parent->world;
                 const float inv = pw.scale != 0.0f ? 1.0f / pw.scale : 1.0f;
-                clone->local.rotate = pw.rotate.Transpose() * world.rotate;
-                clone->local.translate = (pw.rotate.Transpose() * (world.translate - pw.translate)) * inv;
+                const RE::NiMatrix3 toParent = InverseOf(pw.rotate);
+                clone->local.rotate = toParent * world.rotate;
+                clone->local.translate = (toParent * (world.translate - pw.translate)) * inv;
                 clone->local.scale = world.scale * inv;
             }
             a_clone.lastWorld = world;

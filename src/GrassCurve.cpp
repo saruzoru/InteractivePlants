@@ -94,9 +94,10 @@ namespace IFol::GrassCurve
             std::uint32_t        frame{ 0 };
         };
 
-        std::unordered_map<const void*, std::unique_ptr<Set>> g_sets;
+        using SetMap = std::unordered_map<const void*, std::unique_ptr<Set>>;
+        SetMap&                                                g_sets = *new SetMap();
         std::unordered_set<const void*>                        g_failed;
-        std::vector<Retired>                                   g_retired;
+        std::vector<Retired>&                                  g_retired = *new std::vector<Retired>();
         std::uint32_t                                          g_frame = 0;
         std::uint32_t                                          g_newThisFrame = 0;
         bool                                                   g_off = false;

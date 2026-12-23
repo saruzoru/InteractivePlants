@@ -33,7 +33,6 @@ namespace IFol::Foliage
         constexpr float kLimbReach = 9.0f;
         constexpr float kLooseLimb = 0.75f;
         constexpr float kRestSeconds = 0.75f;
-        constexpr float kWakeMargin = 16.0f;
         constexpr float kShake = 0.45f;
         constexpr float kShakeRange = 220.0f;
         constexpr float kKickMax = 9.0f;
@@ -223,8 +222,8 @@ namespace IFol::Foliage
         };
         constexpr auto kHoldTime = std::chrono::seconds(4);
 
-        std::vector<Held>                               g_held;
-        std::unordered_map<RE::FormID, Plant>           g_plants;
+        std::vector<Held>&                              g_held = *new std::vector<Held>();
+        std::unordered_map<RE::FormID, Plant>&          g_plants = *new std::unordered_map<RE::FormID, Plant>();
         std::unordered_map<RE::FormID, RE::NiAVObject*> g_skip;
         std::unordered_map<RE::FormID, float>           g_wetSurface;
         float                                           g_rescanTimer = 0.0f;
@@ -546,7 +545,7 @@ namespace IFol::Foliage
             if (!root) {
                 return;
             }
-            static const RE::BSFixedString names[2]{ "WEAPON", "SHIELD" };
+            static const auto& names = *new std::array<RE::BSFixedString, 2>{ "WEAPON", "SHIELD" };
             const auto                     nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
             int                            made = 0;
             for (int h = 0; h < 2; ++h) {
@@ -1525,14 +1524,16 @@ namespace IFol::Foliage
                 }
             }
             if (anyReached) {
-                const float margin = kWakeMargin / scale;
                 for (std::uint32_t k = 0; k < defs.size(); ++k) {
                     const auto top = model.topOf[k];
                     if (reached[top] == 0 || living[top]) {
                         continue;
                     }
+                    if (a_plant.pieces[k].locked) {
+                        continue;
+                    }
                     const auto& def = defs[k];
-                    float       reach = std::min(def.sampleRadius, 14.0f) * 0.6f + skin + margin;
+                    float       reach = std::min(def.sampleRadius, 14.0f) * 0.6f + skin;
                     if (def.thickness > 0.0f) {
                         const float slim = kWoodRadius / def.thickness;
                         reach += kLimbReach * std::clamp(slim * slim, 0.15f, 1.0f) / scale;
@@ -1544,9 +1545,7 @@ namespace IFol::Foliage
                             if (caps[c].body && reached[top] == 2) {
                                 continue;
                             }
-
-                            const float still = caps[c].body && !caps[c].kick ? margin : 0.0f;
-                            if (Len(x - ClosestOnSegment(caps[c].a0, caps[c].a1, x)) < caps[c].radius + reach - still +
+                            if (Len(x - ClosestOnSegment(caps[c].a0, caps[c].a1, x)) < caps[c].radius + reach +
                                 Rules::IvyReach(def.cliffIvy, kickOnly(c), scale) + wakeOf(caps[c], under && flowReaches(def, caps[c]))) {
                                 reached[top] = 2;
                                 if (!caps[c].body) {

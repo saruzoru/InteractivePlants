@@ -25,10 +25,34 @@ namespace IFol::Pieces
         return { a_outer.a * a_inner.a, a_outer.a * a_inner.b + a_outer.b };
     }
 
+    inline RE::NiMatrix3 InverseOf(const RE::NiMatrix3& a_m)
+    {
+        const auto& m = a_m.entry;
+        const float c0 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
+        const float c1 = m[1][2] * m[2][0] - m[1][0] * m[2][2];
+        const float c2 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+        const float det = m[0][0] * c0 + m[0][1] * c1 + m[0][2] * c2;
+        if (!(std::fabs(det) > 1e-4f)) {
+            return a_m.Transpose();
+        }
+        const float   k = 1.0f / det;
+        RE::NiMatrix3 out;
+        out.entry[0][0] = c0 * k;
+        out.entry[1][0] = c1 * k;
+        out.entry[2][0] = c2 * k;
+        out.entry[0][1] = (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * k;
+        out.entry[1][1] = (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * k;
+        out.entry[2][1] = (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * k;
+        out.entry[0][2] = (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * k;
+        out.entry[1][2] = (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * k;
+        out.entry[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * k;
+        return out;
+    }
+
     inline Affine ToWorld(const Affine& a_model, const RE::NiTransform& a_root)
     {
         Affine out;
-        out.a = a_root.rotate * a_model.a * a_root.rotate.Transpose();
+        out.a = a_root.rotate * a_model.a * InverseOf(a_root.rotate);
         out.b = a_root.translate + (a_root.rotate * a_model.b) * a_root.scale - out.a * a_root.translate;
         return out;
     }
@@ -45,7 +69,7 @@ namespace IFol::Pieces
     inline RE::NiTransform Inverse(const RE::NiTransform& a_xf)
     {
         RE::NiTransform out;
-        out.rotate = a_xf.rotate.Transpose();
+        out.rotate = InverseOf(a_xf.rotate);
         out.scale = a_xf.scale != 0.0f ? 1.0f / a_xf.scale : 1.0f;
         out.translate = (out.rotate * a_xf.translate) * -out.scale;
         return out;
@@ -80,11 +104,15 @@ namespace IFol::Pieces
         REX::W32::ID3D11Buffer*    vb{ nullptr };
         RE::BSGraphics::TriShape   ts{};
 
+        std::vector<std::uint16_t> rawIdx;
+        std::vector<std::uint8_t>  rawVertices;
+        std::uint32_t              rawCount{ 0 };
+
         Buffer() = default;
         Buffer(const Buffer&) = delete;
         Buffer& operator=(const Buffer&) = delete;
         ~Buffer();
-        bool Make(Unit& a_unit);
+        bool Make(Unit& a_unit, bool a_skinned);
     };
 
     struct FakePartition
@@ -162,6 +190,7 @@ namespace IFol::Pieces
         std::vector<RE::NiTransform>  proxies;
         RE::NiTransform               lastWorld;
         bool                          hasLast{ false };
+        RE::BSFadeNode*               ownFade{ nullptr };
     };
 
     void CollectShapes(RE::NiAVObject* a_root, std::vector<RE::BSTriShape*>& a_out, RE::NiSwitchNode*& a_switch);
