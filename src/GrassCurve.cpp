@@ -4,6 +4,7 @@
 #include "GrassCurve.h"
 
 #include "GrassBend.h"
+#include "Refs.h"
 #include "Settings.h"
 
 #include <d3d11.h>
@@ -21,7 +22,6 @@ namespace IFol::GrassCurve
         using GrassBend::kMaxBands;
         using GrassBend::kRowWords;
         constexpr float         kRecentre = 256.0f;
-        constexpr std::uint32_t kPinned = 0x40000000u;
         constexpr std::uint32_t kMaxSets = 64;
         constexpr std::uint32_t kMaxRows = 16384;
         constexpr std::uint32_t kNewPerFrame = 2;
@@ -165,7 +165,7 @@ namespace IFol::GrassCurve
                 b.record.vertexBuffer = reinterpret_cast<REX::W32::ID3D11Buffer*>(a_set.vb);
                 b.record.indexBuffer = reinterpret_cast<REX::W32::ID3D11Buffer*>(b.ib);
                 b.record.vertexDesc = desc;
-                b.record.refCount = kPinned;
+                b.record.refCount = Refs::kOwn;
                 b.record.rawVertexData = a_set.cut.vertices.data();
                 b.record.rawIndexData = b.idx.data();
             }
@@ -250,7 +250,7 @@ namespace IFol::GrassCurve
                 auto& crd = clone->GetGeometryRuntimeData();
                 if (crd.rendererData != &b->record) {
                     crd.rendererData = &b->record;
-                    InterlockedIncrement(reinterpret_cast<volatile LONG*>(&b->record.refCount));
+                    Refs::Add(b->record.refCount);
                 }
                 auto& ctd = clone->GetTrishapeRuntimeData();
                 ctd.triangleCount = static_cast<std::uint16_t>(b->idx.size() / 3);
@@ -344,6 +344,9 @@ namespace IFol::GrassCurve
                 }
                 for (auto& b : r.set->band) {
                     if (b->clone && b->clone->GetRefCount() > 1) {
+                        return false;
+                    }
+                    if (Refs::InUse(b->record.refCount, b->clone ? 1u : 0u)) {
                         return false;
                     }
                 }

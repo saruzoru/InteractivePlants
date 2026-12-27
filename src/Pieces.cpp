@@ -17,7 +17,6 @@ namespace IFol::Pieces
 {
     namespace
     {
-        constexpr std::uint32_t kPinned = 0x40000000u;
         constexpr std::uint32_t kMaxTriangles = 90000;
         constexpr std::uint32_t kRetireFrames = 240;
         constexpr std::uint32_t kModelIdleFrames = 20000;
@@ -36,11 +35,19 @@ namespace IFol::Pieces
         };
 
         using ModelMap = std::unordered_map<std::vector<const void*>, std::shared_ptr<Model>, IdentityHash>;
-        using RetiredBuffers = std::vector<std::pair<std::uint32_t, std::unique_ptr<Buffer>>>;
-        using RetiredPartitions = std::vector<std::pair<std::uint32_t, std::unique_ptr<FakePartition>>>;
+
+        struct RetiredRest
+        {
+            std::uint32_t                        frame{ 0 };
+            std::vector<std::unique_ptr<Buffer>> buffers;
+            std::unique_ptr<FakePartition>       partition;
+            std::shared_ptr<Model>               model;
+        };
+        using RetiredRests = std::vector<RetiredRest>;
         ModelMap&          g_models = *new ModelMap();
-        RetiredBuffers&    g_retiredBuffers = *new RetiredBuffers();
-        RetiredPartitions& g_retiredPartitions = *new RetiredPartitions();
+        RetiredRests&      g_retiredRests = *new RetiredRests();
+        std::uint32_t      g_lentOut = 0;
+        bool               g_loggedLentOut = false;
         std::uint32_t                                                                       g_frame = 0;
         std::uint32_t                                                                       g_liveClones = 0;
 
@@ -657,23 +664,78 @@ namespace IFol::Pieces
             return true;
         }
 
-        void Retire(std::unique_ptr<Buffer>& a_buffer)
+        void RetireRest(ShapeInst& a_shape)
         {
-            if (a_buffer) {
-                g_retiredBuffers.emplace_back(g_frame, std::move(a_buffer));
+            if (!a_shape.rest.empty() || a_shape.restPartition) {
+                g_retiredRests.push_back({ g_frame, std::move(a_shape.rest), std::move(a_shape.restPartition), std::move(a_shape.restModel) });
             }
+            a_shape.rest.clear();
+            a_shape.restPartition.reset();
+            a_shape.restModel.reset();
         }
 
-        void Retire(std::unique_ptr<FakePartition>& a_partition)
+        bool InUse(const RetiredRest& a_rest)
         {
-            if (a_partition) {
-                g_retiredPartitions.emplace_back(g_frame, std::move(a_partition));
+            return (a_rest.partition && Refs::InUse(a_rest.partition->Count())) ||
+                   std::ranges::any_of(a_rest.buffers, [](const auto& b) { return b && Refs::InUse(b->ts.refCount); });
+        }
+
+        bool InUse(const Model& a_model)
+        {
+            for (const auto& piece : a_model.pieceShapes) {
+                for (const auto& ps : piece) {
+                    if ((ps.partition && Refs::InUse(ps.partition->Count())) ||
+                        std::ranges::any_of(ps.units, [](const auto& u) { return u.second && Refs::InUse(u.second->ts.refCount); })) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        void NoteLentOut(const Model* a_model)
+        {
+            ++g_lentOut;
+            if (!g_loggedLentOut) {
+                g_loggedLentOut = true;
+                SKSE::log::info("Another plugin still holds mesh data of {}: it is kept until that plugin lets go. This was the first.",
+                    a_model ? a_model->path : std::string("a plant"));
             }
         }
 
         void SetPartition(RE::NiSkinInstance* a_skin, RE::NiSkinPartition* a_partition)
         {
             std::memcpy(static_cast<void*>(&a_skin->skinPartition), &a_partition, sizeof(a_partition));
+        }
+
+        void LendPartition(RE::NiSkinInstance* a_skin, FakePartition& a_ours)
+        {
+            auto* slot = a_skin->skinPartition.get();
+            Refs::Lend(slot, a_ours.Get(), a_ours.Count());
+            SetPartition(a_skin, slot);
+        }
+
+        bool TakeBackPartition(RE::NiSkinInstance* a_skin, FakePartition* a_ours, RE::NiSkinPartition* a_back)
+        {
+            auto* slot = a_skin->skinPartition.get();
+            if (!a_ours || !Refs::TakeBack(slot, a_ours->Get(), a_ours->Count(), a_back)) {
+                return false;
+            }
+            SetPartition(a_skin, slot);
+            return true;
+        }
+
+        bool TakeBackData(ShapeInst& a_shape)
+        {
+            auto& slot = a_shape.geom->GetGeometryRuntimeData().rendererData;
+            if (a_shape.rest.empty() || !a_shape.rest[0] ||
+                !Refs::TakeBack(slot, &a_shape.rest[0]->ts, a_shape.rest[0]->ts.refCount, a_shape.origData)) {
+                return false;
+            }
+            auto& td = a_shape.geom->GetTrishapeRuntimeData();
+            td.triangleCount = a_shape.origTriangles;
+            td.vertexCount = a_shape.origVertices;
+            return true;
         }
 
         void RestoreShape(ShapeInst& a_shape)
@@ -684,15 +746,11 @@ namespace IFol::Pieces
             if (a_shape.swapped) {
                 auto& rd = a_shape.geom->GetGeometryRuntimeData();
                 if (a_shape.origPartition) {
-                    if (rd.skinInstance && a_shape.restPartition && rd.skinInstance->skinPartition.get() == a_shape.restPartition->Get()) {
-                        SetPartition(rd.skinInstance.get(), a_shape.origPartition);
+                    if (rd.skinInstance) {
+                        TakeBackPartition(rd.skinInstance.get(), a_shape.restPartition.get(), a_shape.origPartition);
                     }
                 } else if (a_shape.origData) {
-                    if (!a_shape.rest.empty() && a_shape.rest[0] && rd.rendererData == &a_shape.rest[0]->ts) {
-                        rd.rendererData = a_shape.origData;
-                        a_shape.geom->GetTrishapeRuntimeData().triangleCount = a_shape.origTriangles;
-                        a_shape.geom->GetTrishapeRuntimeData().vertexCount = a_shape.origVertices;
-                    }
+                    TakeBackData(a_shape);
                 }
                 a_shape.swapped = false;
             }
@@ -700,11 +758,7 @@ namespace IFol::Pieces
                 a_shape.geom->SetAppCulled(false);
                 a_shape.hidden = false;
             }
-            for (auto& b : a_shape.rest) {
-                Retire(b);
-            }
-            a_shape.rest.clear();
-            Retire(a_shape.restPartition);
+            RetireRest(a_shape);
             a_shape.origData = nullptr;
             a_shape.origPartition = nullptr;
         }
@@ -770,7 +824,7 @@ namespace IFol::Pieces
         ts.vertexBuffer = a_unit.vb ? a_unit.vb : a_unit.data->vertexBuffer;
         ts.indexBuffer = ib;
         ts.vertexDesc = a_unit.data->vertexDesc;
-        ts.refCount = kPinned;
+        ts.refCount = Refs::kOwn;
         ts.rawVertexData = compact ? rawVertices.data() : raw;
         ts.rawIndexData = compact ? rawIdx.data() : idx.data();
         return true;
@@ -781,7 +835,7 @@ namespace IFol::Pieces
         static_assert(offsetof(RE::NiSkinPartition, numPartitions) == 0x10);
         static_assert(offsetof(RE::NiSkinPartition, partitions) == 0x18);
         std::memcpy(header, static_cast<const void*>(a_original), sizeof(header));
-        const std::uint32_t refs = kPinned;
+        const std::uint32_t refs = Refs::kOwn;
         std::memcpy(header + 0x08, &refs, sizeof(refs));
         const auto count = static_cast<std::uint32_t>(parts.size());
         std::memcpy(header + 0x10, &count, sizeof(count));
@@ -945,6 +999,7 @@ namespace IFol::Pieces
                 continue;
             }
             const bool hide = restTriangles == 0;
+            std::unique_ptr<FakePartition> restPartition;
             if (info.skinned) {
                 auto* skin = rd.skinInstance.get();
                 if (!skin) {
@@ -955,10 +1010,9 @@ namespace IFol::Pieces
                 }
                 if (hide) {
                     if (shape.swapped) {
-                        SetPartition(skin, shape.origPartition);
+                        TakeBackPartition(skin, shape.restPartition.get(), shape.origPartition);
                         shape.swapped = false;
                     }
-                    Retire(shape.restPartition);
                 } else {
                     auto fake = std::make_unique<FakePartition>();
                     for (std::uint32_t k = 0; k < info.unitCount; ++k) {
@@ -972,25 +1026,27 @@ namespace IFol::Pieces
                         fake->parts.push_back(part);
                     }
                     fake->Finish(shape.origPartition);
-                    SetPartition(skin, fake->Get());
+                    if (shape.swapped) {
+                        TakeBackPartition(skin, shape.restPartition.get(), shape.origPartition);
+                    }
+                    LendPartition(skin, *fake);
                     shape.swapped = true;
-                    Retire(shape.restPartition);
-                    shape.restPartition = std::move(fake);
+                    restPartition = std::move(fake);
                 }
             } else if (hide) {
                 if (shape.swapped) {
-                    rd.rendererData = shape.origData;
-                    td.triangleCount = shape.origTriangles;
-                    td.vertexCount = shape.origVertices;
+                    TakeBackData(shape);
                     shape.swapped = false;
                 }
             } else {
-                if (!shape.swapped) {
+                if (shape.swapped) {
+                    TakeBackData(shape);
+                } else {
                     shape.origData = rd.rendererData;
                     shape.origTriangles = td.triangleCount;
                     shape.origVertices = td.vertexCount;
                 }
-                rd.rendererData = &rest[0]->ts;
+                Refs::Lend(rd.rendererData, &rest[0]->ts, rest[0]->ts.refCount);
                 td.triangleCount = static_cast<std::uint16_t>(restTriangles);
                 td.vertexCount = static_cast<std::uint16_t>(rest[0]->rawCount);
                 shape.swapped = true;
@@ -999,10 +1055,10 @@ namespace IFol::Pieces
                 shape.geom->SetAppCulled(hide);
                 shape.hidden = hide;
             }
-            for (auto& b : shape.rest) {
-                Retire(b);
-            }
+            RetireRest(shape);
             shape.rest = std::move(rest);
+            shape.restPartition = std::move(restPartition);
+            shape.restModel = a_model.shared_from_this();
             shape.splitReady = true;
         }
     }
@@ -1149,7 +1205,7 @@ namespace IFol::Pieces
                 auto& record = ps.units[0].second->ts;
                 if (crd.rendererData != &record) {
                     crd.rendererData = &record;
-                    InterlockedIncrement(reinterpret_cast<volatile LONG*>(&record.refCount));
+                    Refs::Add(record.refCount);
                 }
                 ctd.triangleCount = static_cast<std::uint16_t>(ps.units[0].second->idx.size() / 3);
             }
@@ -1268,8 +1324,17 @@ namespace IFol::Pieces
         if ((g_frame & 63u) != 0) {
             return;
         }
-        std::erase_if(g_retiredBuffers, [](const auto& a) { return g_frame - a.first > kRetireFrames; });
-        std::erase_if(g_retiredPartitions, [](const auto& a) { return g_frame - a.first > kRetireFrames; });
+        g_lentOut = 0;
+        std::erase_if(g_retiredRests, [](const RetiredRest& a) {
+            if (g_frame - a.frame <= kRetireFrames) {
+                return false;
+            }
+            if (InUse(a)) {
+                NoteLentOut(a.model.get());
+                return false;
+            }
+            return true;
+        });
         std::erase_if(g_parked, [](const Parked& a) { return a.geom->GetRefCount() <= 1 && static_cast<std::int32_t>(g_frame - a.until) >= 0; });
         if ((g_frame & 1023u) != 0) {
             return;
@@ -1279,7 +1344,7 @@ namespace IFol::Pieces
             if (model.use_count() > 1 || model->state.load(std::memory_order_acquire) == Model::State::kPending) {
                 model->lastUsedFrame = g_frame;
                 ++it;
-            } else if (g_frame - model->lastUsedFrame > kModelIdleFrames) {
+            } else if (g_frame - model->lastUsedFrame > kModelIdleFrames && !InUse(*model)) {
                 it = g_models.erase(it);
             } else {
                 ++it;
@@ -1294,6 +1359,7 @@ namespace IFol::Pieces
 
     std::uint32_t LiveClones() { return g_liveClones; }
     std::uint32_t ParkedClones() { return static_cast<std::uint32_t>(g_parked.size()); }
+    std::uint32_t LentOut() { return g_lentOut; }
     std::uint32_t ModelCount() { return static_cast<std::uint32_t>(g_models.size()); }
     std::uint32_t PendingModels() { return g_pending.load(std::memory_order_relaxed); }
 }

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Analysis.h"
+#include "Refs.h"
 
 namespace IFol::Pieces
 {
@@ -121,6 +122,8 @@ namespace IFol::Pieces
         std::vector<RE::NiSkinPartition::Partition> parts;
 
         RE::NiSkinPartition* Get() { return reinterpret_cast<RE::NiSkinPartition*>(header); }
+
+        volatile std::uint32_t& Count() { return *reinterpret_cast<volatile std::uint32_t*>(header + 0x08); }
         void                 Finish(RE::NiSkinPartition* a_original);
     };
 
@@ -132,7 +135,7 @@ namespace IFol::Pieces
         std::unique_ptr<FakePartition>                                partition;
     };
 
-    struct Model
+    struct Model : std::enable_shared_from_this<Model>
     {
         enum class State : std::uint8_t
         {
@@ -181,6 +184,7 @@ namespace IFol::Pieces
         RE::NiSkinPartition*                 origPartition{ nullptr };
         std::vector<std::unique_ptr<Buffer>> rest;
         std::unique_ptr<FakePartition>       restPartition;
+        std::shared_ptr<Model>               restModel;
     };
 
     struct Clone
@@ -212,6 +216,7 @@ namespace IFol::Pieces
     void          DropHeld();
     std::uint32_t LiveClones();
     std::uint32_t ParkedClones();
+    std::uint32_t LentOut();
     std::uint32_t ModelCount();
     std::uint32_t PendingModels();
 }

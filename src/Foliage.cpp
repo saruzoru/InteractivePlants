@@ -2167,9 +2167,9 @@ namespace IFol::Foliage
                 if (g_statTimer >= kStatInterval) {
                     g_statTimer = 0.0f;
                     if (trees || plants || statics) {
-                        SKSE::log::info("stats 5s: actors={} tracked={}/{}/{} (tree/plant/static) models={} (+{} waiting) awake pieces={} draws={} (+{} parked) pushes={} tick={:.0f}/{:.0f} us (mean/worst) woken={} (most in one go {}, slowest {:.0f} us) scan worst {:.0f} us freeCam={}",
+                        SKSE::log::info("stats 5s: actors={} tracked={}/{}/{} (tree/plant/static) models={} (+{} waiting) awake pieces={} draws={} (+{} parked, {} held by others) pushes={} tick={:.0f}/{:.0f} us (mean/worst) woken={} (most in one go {}, slowest {:.0f} us) scan worst {:.0f} us freeCam={}",
                             bodies, trees, plants, statics, Pieces::ModelCount(), Pieces::PendingModels(), g_activePieces, Pieces::LiveClones(),
-                            Pieces::ParkedClones(), g_statPushes, g_tickCount ? g_tickSumUs / static_cast<double>(g_tickCount) : 0.0, g_tickWorstUs,
+                            Pieces::ParkedClones(), Pieces::LentOut(), g_statPushes, g_tickCount ? g_tickSumUs / static_cast<double>(g_tickCount) : 0.0, g_tickWorstUs,
                             g_statWoken, g_statWokenMost, g_wakeWorstUs, g_scanWorstUs, a_fromFreeCam ? 1 : 0);
                     }
                     if (!g_bodies.empty() || g_statBodyKicks > 0) {
