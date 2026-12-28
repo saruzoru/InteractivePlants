@@ -101,6 +101,7 @@ namespace IFol
         s.enabled.store(ReadBool(L"bEnabled", true));
         s.trees.store(ReadBool(L"bTrees", true));
         s.plants.store(ReadBool(L"bPlants", true));
+        s.plantLighting.store(ReadBool(L"bKeepPlantLighting", true));
         s.statics.store(ReadBool(L"bStatics", true));
         s.npcs.store(ReadBool(L"bNPCs", true));
         s.deadBodies.store(ReadBool(L"bDeadBodies", false));
@@ -160,6 +161,7 @@ namespace IFol
         WriteBool(L"bEnabled", s.enabled.load());
         WriteBool(L"bTrees", s.trees.load());
         WriteBool(L"bPlants", s.plants.load());
+        WriteBool(L"bKeepPlantLighting", s.plantLighting.load());
         WriteBool(L"bStatics", s.statics.load());
         WriteBool(L"bNPCs", s.npcs.load());
         WriteBool(L"bDeadBodies", s.deadBodies.load());

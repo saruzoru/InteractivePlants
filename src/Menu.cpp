@@ -72,6 +72,7 @@ namespace IFol::Menu
             Checkbox("Enabled", cfg.enabled);
             Checkbox("Trees", cfg.trees);
             Checkbox("Bushes, ferns, flowers, hanging moss", cfg.plants);
+            Checkbox("Keep plant lighting", cfg.plantLighting);
             Checkbox("Dead trees, vines, ivy and roots on cliffs", cfg.statics);
             Checkbox("NPCs and creatures push too", cfg.npcs);
             SliderInt("NPCs counted (nearest)", cfg.maxNpcs, 0, 32);

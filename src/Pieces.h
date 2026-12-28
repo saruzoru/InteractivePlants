@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Analysis.h"
+#include "PlantLighting.h"
 #include "Refs.h"
 
 namespace IFol::Pieces
@@ -185,6 +186,9 @@ namespace IFol::Pieces
         std::vector<std::unique_ptr<Buffer>> rest;
         std::unique_ptr<FakePartition>       restPartition;
         std::shared_ptr<Model>               restModel;
+        bool                                 keepLighting{ false };
+        bool                                 interior{ false };
+        std::unique_ptr<PlantLighting::Mesh> bend;
     };
 
     struct Clone
@@ -206,6 +210,7 @@ namespace IFol::Pieces
 
     void UpdateRest(Model& a_model, std::vector<ShapeInst>& a_shapes, const std::vector<std::uint8_t>& a_active);
     void RestoreAll(std::vector<ShapeInst>& a_shapes);
+    void UploadBend(ShapeInst& a_shape);
 
     bool MakeClones(Model& a_model, std::vector<ShapeInst>& a_shapes, std::uint32_t a_piece, std::vector<Clone>& a_out);
 

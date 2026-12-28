@@ -758,6 +758,7 @@ namespace IFol::Pieces
                 a_shape.geom->SetAppCulled(false);
                 a_shape.hidden = false;
             }
+            a_shape.bend.reset();
             RetireRest(a_shape);
             a_shape.origData = nullptr;
             a_shape.origPartition = nullptr;
@@ -950,6 +951,98 @@ namespace IFol::Pieces
         return true;
     }
 
+    static REX::W32::ID3D11DeviceContext* g_bendContext = nullptr;
+
+    static bool BeginBend(Model& a_model, ShapeInst& a_shape, std::uint32_t a_unit)
+    {
+        auto& unit = a_model.units[a_unit];
+        auto& rd = a_shape.geom->GetGeometryRuntimeData();
+        auto& td = a_shape.geom->GetTrishapeRuntimeData();
+        auto* orig = rd.rendererData;
+        if (!orig || orig != unit.data || !orig->vertexBuffer || !orig->indexBuffer || !orig->rawIndexData ||
+            !unit.added.empty() || !unit.vertices.empty() || td.vertexCount != unit.vertexCount ||
+            static_cast<std::size_t>(td.triangleCount) * 3 != unit.indices.size() ||
+            !std::equal(unit.indices.begin(), unit.indices.end(), orig->rawIndexData) ||
+            !rd.shaderProperty || std::fabs(a_shape.geom->world.scale) < 1e-5f) {
+            return false;
+        }
+
+        if (!a_shape.interior) {
+            const auto* lights = rd.shaderProperty->lightData;
+            if (!lights || (lights->lights.empty() && !lights->activeLightMask)) {
+                return false;
+            }
+        }
+        std::vector<Field> fields;
+        if (!LayoutOf(orig->vertexDesc, fields)) {
+            return false;
+        }
+        auto mesh = std::make_unique<PlantLighting::Mesh>();
+        const auto& result = a_model.result;
+        const std::vector<std::uint8_t> none;
+        const auto& shared = a_unit < result.sharedOfTri.size() ? result.sharedOfTri[a_unit] : none;
+        auto buffer = std::make_unique<Buffer>();
+        if (!mesh->Init(unit.indices, result.pieceOfTri[a_unit], shared, result.pieces.size(),
+                orig->rawVertexData, unit.vertexCount, orig->vertexDesc.GetSize()) &&
+            !mesh->InitCorners(unit.indices, result.pieceOfTri[a_unit], shared, result.pieces.size(),
+                orig->rawVertexData, unit.vertexCount, orig->vertexDesc.GetSize(), buffer->idx, buffer->rawVertices)) {
+            return false;
+        }
+        auto* device = RE::BSGraphics::Renderer::GetDevice();
+        if (!device) {
+            return false;
+        }
+        if (!g_bendContext) {
+            device->GetImmediateContext(&g_bendContext);
+        }
+        if (!g_bendContext) {
+            return false;
+        }
+        REX::W32::D3D11_BUFFER_DESC desc{};
+        desc.byteWidth = static_cast<std::uint32_t>(mesh->bytes.size());
+        desc.usage = REX::W32::D3D11_USAGE_DEFAULT;
+        desc.bindFlags = REX::W32::D3D11_BIND_VERTEX_BUFFER;
+        REX::W32::D3D11_SUBRESOURCE_DATA init{};
+        init.sysMem = mesh->bytes.data();
+        if (device->CreateBuffer(&desc, &init, &buffer->vb) < 0 || !buffer->vb) {
+            return false;
+        }
+        if (!buffer->idx.empty()) {
+            desc.byteWidth = static_cast<std::uint32_t>(buffer->idx.size() * sizeof(std::uint16_t));
+            desc.usage = REX::W32::D3D11_USAGE_IMMUTABLE;
+            desc.bindFlags = REX::W32::D3D11_BIND_INDEX_BUFFER;
+            init.sysMem = buffer->idx.data();
+            if (device->CreateBuffer(&desc, &init, &buffer->ib) < 0 || !buffer->ib) {
+                return false;
+            }
+        }
+        buffer->ts.vertexBuffer = buffer->vb;
+        buffer->ts.indexBuffer = buffer->ib ? buffer->ib : orig->indexBuffer;
+        buffer->ts.vertexDesc = orig->vertexDesc;
+        buffer->ts.rawVertexData = buffer->ib ? buffer->rawVertices.data() : orig->rawVertexData;
+        buffer->ts.rawIndexData = buffer->ib ? buffer->idx.data() : orig->rawIndexData;
+        buffer->rawCount = static_cast<std::uint32_t>(mesh->bytes.size() / mesh->stride);
+        buffer->ts.refCount = Refs::kOwn;
+        a_shape.rest.push_back(std::move(buffer));
+        a_shape.restModel = a_model.shared_from_this();
+        a_shape.origData = orig;
+        a_shape.origTriangles = td.triangleCount;
+        a_shape.origVertices = td.vertexCount;
+        a_shape.bend = std::move(mesh);
+        auto& record = a_shape.rest.front()->ts;
+        Refs::Lend(rd.rendererData, &record, record.refCount);
+        td.vertexCount = static_cast<std::uint16_t>(a_shape.rest.front()->rawCount);
+        a_shape.swapped = true;
+        return true;
+    }
+
+    void UploadBend(ShapeInst& a_shape)
+    {
+        if (a_shape.bend && a_shape.geom->GetGeometryRuntimeData().rendererData == &a_shape.rest.front()->ts) {
+            g_bendContext->UpdateSubresource(a_shape.rest.front()->vb, 0, nullptr, a_shape.bend->bytes.data(), 0, 0);
+        }
+    }
+
     void UpdateRest(Model& a_model, std::vector<ShapeInst>& a_shapes, const std::vector<std::uint8_t>& a_active)
     {
         for (std::uint32_t si = 0; si < a_shapes.size() && si < a_model.shapes.size(); ++si) {
@@ -958,6 +1051,27 @@ namespace IFol::Pieces
             shape.splitReady = false;
             if (info.unitCount == 0 || !shape.geom) {
                 continue;
+            }
+
+            if (shape.keepLighting && !info.skinned && info.unitCount == 1 && (shape.bend || (!shape.swapped && !shape.hidden))) {
+                const auto& owners = a_model.result.pieceOfTri[info.firstUnit];
+                if (!std::ranges::any_of(owners, [&](auto p) { return p >= 0 && static_cast<std::size_t>(p) < a_active.size() && a_active[p]; })) {
+                    RestoreShape(shape);
+                    continue;
+                }
+                if (shape.bend) {
+                    shape.bend->Reset(shape.rest.front()->ts.rawVertexData);
+                } else {
+                    const bool ok = BeginBend(a_model, shape, info.firstUnit);
+                    if (GetSettings().debug.load(std::memory_order_relaxed)) {
+                        SKSE::log::info("plant lighting {} shape {}: {} ({} vertices, {})", a_model.path, si,
+                            ok ? "original shape" : "split", a_model.units[info.firstUnit].vertexCount, shape.interior ? "interior" : "exterior");
+                    }
+                }
+                if (shape.bend) {
+                    shape.splitReady = true;
+                    continue;
+                }
             }
 
             std::vector<std::unique_ptr<Buffer>> rest(info.unitCount);
@@ -1084,6 +1198,7 @@ namespace IFol::Pieces
             return false;
         }
         const bool debug = GetSettings().debug.load(std::memory_order_relaxed);
+        std::size_t inPlace = 0;
         for (auto& ps : a_model.pieceShapes[a_piece]) {
             if (ps.shape >= a_shapes.size() || ps.units.empty()) {
                 continue;
@@ -1091,6 +1206,10 @@ namespace IFol::Pieces
             auto& shape = a_shapes[ps.shape];
             auto* source = shape.geom.get();
             if (!source || !shape.parent || !shape.splitReady) {
+                continue;
+            }
+            if (shape.bend) {
+                ++inPlace;
                 continue;
             }
             bool ok = true;
@@ -1240,7 +1359,7 @@ namespace IFol::Pieces
                     shape.parent->GetRTTI() ? shape.parent->GetRTTI()->GetName() : "?", shape.parent->name.c_str());
             }
         }
-        return !a_out.empty() && a_out.size() == a_model.pieceShapes[a_piece].size();
+        return !a_model.pieceShapes[a_piece].empty() && a_out.size() + inPlace == a_model.pieceShapes[a_piece].size();
     }
 
     void ReleaseClones(std::vector<Clone>& a_clones, const std::shared_ptr<Model>& a_model)

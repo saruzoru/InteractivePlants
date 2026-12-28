@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(InteractiveFoliage VERSION 1.9.7 LANGUAGES CXX)
+project(InteractiveFoliage VERSION 1.9.8 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,6 +44,6 @@ target_precompile_headers(InteractiveFoliage PRIVATE src/PCH.h)
 target_compile_definitions(InteractiveFoliage PRIVATE
   NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING)
 if(MSVC)
-  target_compile_options(InteractiveFoliage PRIVATE /W4 /permissive- /Zc:preprocessor /EHsc /MP)
+  target_compile_options(InteractiveFoliage PRIVATE /W4 /permissive- /Zc:preprocessor /EHsc /MP2)
   target_link_options(InteractiveFoliage PRIVATE "/PDBALTPATH:InteractiveFoliage.pdb")
 endif()

@@ -9,6 +9,7 @@ namespace IFol
         std::atomic<bool>  enabled{ true };
         std::atomic<bool>  trees{ true };
         std::atomic<bool>  plants{ true };
+        std::atomic<bool>  plantLighting{ true };
         std::atomic<bool>  statics{ true };
         std::atomic<bool>  npcs{ true };
         std::atomic<bool>  deadBodies{ false };

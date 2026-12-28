@@ -1109,9 +1109,14 @@ namespace IFol::Foliage
                 plant.category = category;
                 plant.nirnroot = nirnroot;
                 plant.shapes.resize(shapes.size());
+                const bool keepLighting = category == Category::kPlant && s.plantLighting.load(std::memory_order_relaxed);
+                const auto* cell = keepLighting ? ref->GetParentCell() : nullptr;
+                const bool interior = cell && cell->IsInteriorCell();
                 for (std::size_t i = 0; i < shapes.size(); ++i) {
                     plant.shapes[i].geom.reset(shapes[i]);
                     plant.shapes[i].parent.reset(shapes[i]->parent);
+                    plant.shapes[i].keepLighting = keepLighting;
+                    plant.shapes[i].interior = interior;
                 }
                 plant.pieces.resize(plant.model->result.pieces.size());
                 plant.activeMask.assign(plant.pieces.size(), 0);
@@ -1413,6 +1418,36 @@ namespace IFol::Foliage
                 }
             }
             Pieces::UpdateRest(model, a_plant.shapes, a_plant.activeMask);
+        }
+
+        void DrawLitPlant(Plant& a_plant)
+        {
+            const auto& root = a_plant.root->world;
+            for (auto& shape : a_plant.shapes) {
+                if (!shape.bend) {
+                    continue;
+                }
+                const auto& world = shape.geom->world;
+                const auto inverse = Pieces::Inverse(world);
+                RE::NiTransform toShape;
+                toShape.rotate = inverse.rotate * root.rotate;
+                toShape.translate = (inverse.rotate * (root.translate - world.translate)) * inverse.scale;
+                toShape.scale = inverse.scale * root.scale;
+                for (std::size_t i = 0; i < a_plant.pieces.size(); ++i) {
+                    const auto& st = a_plant.pieces[i];
+                    if (!st.active || shape.bend->vertices[i].empty()) {
+                        continue;
+                    }
+                    const auto local = Pieces::ToWorld(st.motion, toShape);
+                    shape.bend->Move(i, shape.rest.front()->ts.rawVertexData, [&](float& x, float& y, float& z) {
+                        const auto p = Xf(local, Vec(x, y, z));
+                        x = p.x;
+                        y = p.y;
+                        z = p.z;
+                    });
+                }
+                Pieces::UploadBend(shape);
+            }
         }
 
         void SimulatePlant(Plant& a_plant, float a_dt, const std::vector<ActorInfo>& a_actors, const Vec& a_playerPos)
@@ -1989,9 +2024,11 @@ namespace IFol::Foliage
                     }
                     st.motion.b = st.motion.b * fraction;
                 }
-                const Affine world = Pieces::ToWorld(st.motion, rw);
-                for (auto& clone : st.clones) {
-                    Pieces::MoveClone(clone, a_plant.shapes[clone.shape], world);
+                if (!st.clones.empty()) {
+                    const Affine world = Pieces::ToWorld(st.motion, rw);
+                    for (auto& clone : st.clones) {
+                        Pieces::MoveClone(clone, a_plant.shapes[clone.shape], world);
+                    }
                 }
             }
             tops.clear();
@@ -2030,6 +2067,9 @@ namespace IFol::Foliage
                 }
             }
             Sleep(a_plant, tops);
+            if (a_plant.activeTop && a_plant.category == Category::kPlant) {
+                DrawLitPlant(a_plant);
+            }
         }
 
         void Tick(RE::PlayerCharacter* a_player, float a_delta, bool a_fromFreeCam)
@@ -2091,6 +2131,21 @@ namespace IFol::Foliage
             }
 
             actors.insert(actors.end(), dead.begin(), dead.end());
+            static bool previousLighting = s.plantLighting.load(std::memory_order_relaxed);
+            const bool lighting = s.plantLighting.load(std::memory_order_relaxed);
+            if (previousLighting != lighting) {
+                previousLighting = lighting;
+                for (auto it = g_plants.begin(); it != g_plants.end();) {
+                    if (it->second.category == Category::kPlant) {
+                        ReleasePlant(it->second);
+                        it = g_plants.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                g_rescanTimer = 0.0f;
+                SKSE::log::info("Keep plant lighting: {}", lighting);
+            }
             if (const auto generation = Blacklist::Generation(); generation != g_blacklistSeen) {
                 g_blacklistSeen = generation;
                 for (auto it = g_plants.begin(); it != g_plants.end();) {
