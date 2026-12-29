@@ -45,7 +45,7 @@ namespace
 }
 
 SKSEPluginInfo(
-    .Version = { 1, 9, 8, 0 },
+    .Version = { 1, 9, 9, 0 },
     .Name = "InteractiveFoliage",
     .Author = "Saruzoru",
     .StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -59,7 +59,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
     }
     SKSE::Init(a_skse);
     InitLog();
-    SKSE::log::info("InteractiveFoliage 1.9.8 loaded, game {} [{}] (plant lighting test)", a_skse->RuntimeVersion().string(), REL::Module::IsVR() ? "VR, untested" : (REL::Module::IsAE() ? "AE" : "SE"));
+    SKSE::log::info("InteractiveFoliage 1.9.9 loaded, game {} [{}]", a_skse->RuntimeVersion().string(), REL::Module::IsVR() ? "VR, untested" : (REL::Module::IsAE() ? "AE" : "SE"));
 
     if (GetModuleHandleW(L"InteractivePlants.dll")) {
         SKSE::log::error("InteractivePlants.dll (version 1.0.0) is still installed: delete it and InteractivePlants.ini. Not active.");

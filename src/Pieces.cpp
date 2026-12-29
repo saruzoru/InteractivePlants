@@ -325,6 +325,7 @@ namespace IFol::Pieces
                     continue;
                 }
                 auto& unit = a_model.units[u];
+                unit.originalIndices = std::move(unit.indices);
                 unit.indices = std::move(a_model.result.newIdx[u]);
                 unit.added = std::move(a_model.result.addedVerts[u]);
                 addedVertices += static_cast<std::uint32_t>(unit.added.size());
@@ -959,19 +960,14 @@ namespace IFol::Pieces
         auto& rd = a_shape.geom->GetGeometryRuntimeData();
         auto& td = a_shape.geom->GetTrishapeRuntimeData();
         auto* orig = rd.rendererData;
+        const bool cut = !unit.originalIndices.empty();
+        const auto& original = cut ? unit.originalIndices : unit.indices;
         if (!orig || orig != unit.data || !orig->vertexBuffer || !orig->indexBuffer || !orig->rawIndexData ||
-            !unit.added.empty() || !unit.vertices.empty() || td.vertexCount != unit.vertexCount ||
-            static_cast<std::size_t>(td.triangleCount) * 3 != unit.indices.size() ||
-            !std::equal(unit.indices.begin(), unit.indices.end(), orig->rawIndexData) ||
+            !orig->rawVertexData || td.vertexCount != unit.vertexCount ||
+            static_cast<std::size_t>(td.triangleCount) * 3 != original.size() ||
+            !std::equal(original.begin(), original.end(), orig->rawIndexData) ||
             !rd.shaderProperty || std::fabs(a_shape.geom->world.scale) < 1e-5f) {
             return false;
-        }
-
-        if (!a_shape.interior) {
-            const auto* lights = rd.shaderProperty->lightData;
-            if (!lights || (lights->lights.empty() && !lights->activeLightMask)) {
-                return false;
-            }
         }
         std::vector<Field> fields;
         if (!LayoutOf(orig->vertexDesc, fields)) {
@@ -982,10 +978,16 @@ namespace IFol::Pieces
         const std::vector<std::uint8_t> none;
         const auto& shared = a_unit < result.sharedOfTri.size() ? result.sharedOfTri[a_unit] : none;
         auto buffer = std::make_unique<Buffer>();
-        if (!mesh->Init(unit.indices, result.pieceOfTri[a_unit], shared, result.pieces.size(),
-                orig->rawVertexData, unit.vertexCount, orig->vertexDesc.GetSize()) &&
-            !mesh->InitCorners(unit.indices, result.pieceOfTri[a_unit], shared, result.pieces.size(),
-                orig->rawVertexData, unit.vertexCount, orig->vertexDesc.GetSize(), buffer->idx, buffer->rawVertices)) {
+        const auto stride = orig->vertexDesc.GetSize();
+        const auto count = unit.vertexCount + unit.added.size();
+        const auto& owners = result.pieceOfTri[a_unit];
+        if (cut && (unit.vbFailed || unit.vertices.size() != count * stride)) {
+            return false;
+        }
+
+        if ((cut || !mesh->Init(unit.indices, owners, shared, result.pieces.size(), orig->rawVertexData, count, stride)) &&
+            !mesh->Remap(unit.indices, owners, shared, result.pieces.size(), cut ? unit.vertices.data() : orig->rawVertexData,
+                count, stride, buffer->idx, buffer->rawVertices, [&](auto p) { return result.pieces[p].parent; })) {
             return false;
         }
         auto* device = RE::BSGraphics::Renderer::GetDevice();
@@ -1031,6 +1033,9 @@ namespace IFol::Pieces
         a_shape.bend = std::move(mesh);
         auto& record = a_shape.rest.front()->ts;
         Refs::Lend(rd.rendererData, &record, record.refCount);
+        if (!a_shape.rest.front()->idx.empty()) {
+            td.triangleCount = static_cast<std::uint16_t>(a_shape.rest.front()->idx.size() / 3);
+        }
         td.vertexCount = static_cast<std::uint16_t>(a_shape.rest.front()->rawCount);
         a_shape.swapped = true;
         return true;

@@ -201,6 +201,7 @@ namespace IFol::Foliage
             std::vector<std::uint8_t>       activeMask;
             std::uint32_t                   activeTop{ 0 };
             Category                        category{ Category::kPlant };
+            bool                            lightingEligible{ false };
             bool                            nirnroot{ false };
             float                           logCooldown{ 0.0f };
             float                           shakeLogCooldown{ 0.0f };
@@ -1109,7 +1110,12 @@ namespace IFol::Foliage
                 plant.category = category;
                 plant.nirnroot = nirnroot;
                 plant.shapes.resize(shapes.size());
-                const bool keepLighting = category == Category::kPlant && s.plantLighting.load(std::memory_order_relaxed);
+
+                plant.lightingEligible = category == Category::kPlant ||
+                    (category == Category::kStatic && !cliff &&
+                        (path.starts_with("plants\\") || path.starts_with("plants/") ||
+                            path.contains("\\plants\\") || path.contains("/plants/")));
+                const bool keepLighting = plant.lightingEligible && s.plantLighting.load(std::memory_order_relaxed);
                 const auto* cell = keepLighting ? ref->GetParentCell() : nullptr;
                 const bool interior = cell && cell->IsInteriorCell();
                 for (std::size_t i = 0; i < shapes.size(); ++i) {
@@ -2067,7 +2073,7 @@ namespace IFol::Foliage
                 }
             }
             Sleep(a_plant, tops);
-            if (a_plant.activeTop && a_plant.category == Category::kPlant) {
+            if (a_plant.activeTop && a_plant.lightingEligible) {
                 DrawLitPlant(a_plant);
             }
         }
@@ -2136,7 +2142,7 @@ namespace IFol::Foliage
             if (previousLighting != lighting) {
                 previousLighting = lighting;
                 for (auto it = g_plants.begin(); it != g_plants.end();) {
-                    if (it->second.category == Category::kPlant) {
+                    if (it->second.lightingEligible) {
                         ReleasePlant(it->second);
                         it = g_plants.erase(it);
                     } else {

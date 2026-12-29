@@ -82,6 +82,7 @@ namespace IFol::Pieces
         std::uint32_t              shape{ 0 };
         std::uint32_t              partition{ 0 };
         std::uint32_t              vertexCount{ 0 };
+        std::vector<std::uint16_t> originalIndices;
         std::vector<std::uint16_t> indices;
         RE::BSGraphics::TriShape*  data{ nullptr };
 
